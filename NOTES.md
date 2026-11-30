@@ -349,12 +349,40 @@ Stop it by killing the exact PIDs (`ps -eo pid,args`). Don't use `pkill -f`: it 
   ("Thermal RGB engine: Mystic Light board + Nitro Glow GPU LED").
 - Board and GPU LED were left holding #0000ff; no engine running.
 
-## Next session: build step 3 — the plugin
-1. `manifest.json` (id `caio.thermal-rgb`, kinds service + bar-widget, keepLoaded, defaultSection right, no schema),
-   `Service.qml` (Process + SplitParser, status properties, restart backoff, `resetLeds()`), `BarWidget.qml`
-   (WidgetButton + PopupCard), `i18n/en.json`; symlink to `~/.config/omarchy/plugins/caio.thermal-rgb`.
-2. `omarchy plugin validate`, `omarchy agent look plugin`, `omarchy plugin enable`, `omarchy bar put`.
-3. Robustness checks: shell restart, cold boot (does the 0x52 enable engage without a USB reset?), suspend/resume,
-   10-minute hold, Reset LEDs button.
-4. Measure engine CPU over 60 s idle (`/proc/<pid>/stat` fields 14+15).
+## Session 2026-11-30: build step 3 done (plugin on the bar)
+Files: `manifest.json` (kinds service + bar-widget, `keepLoaded`, no schema), `Service.qml`, `BarWidget.qml`,
+`i18n/en.json`; symlinked to `~/.config/omarchy/plugins/caio.thermal-rgb`, enabled and put in the right section.
+- `Service.qml`: `Process` (`python3 -u <manifest.__sourceDir>/engine.py`, `stdinEnabled`, `SplitParser` stdout/stderr),
+  JSON lines over 8 KB or unparseable are dropped, status properties (`cpu`, `gpu`, `hot`, `fans`, `caseColor`,
+  `gpuColor`, `progress`, `health`, `healthy`, `engineRunning`, `lastError`), `resetLeds()` writes `{"cmd":"reset"}`,
+  restart with backoff 2 s → 60 s, reset after a run of five minutes.
+- `BarWidget.qml`: `WidgetButton` (fan glyph + hottest °C, tinted with the case colour, `md-fan_alert` in the urgent
+  colour when unhealthy), tooltip, `PopupCard` with CPU/GPU temps, the hue palette as 40 swatches with a marker at x,
+  case/GPU swatches, the six fan headers (label · rpm · duty), one line per health problem from `i18n/en.json`,
+  and the "Fan curves" (`xdg-open http://127.0.0.1:11987`) and "Reset LEDs" buttons.
+
+Gotchas found on the way:
+- `omarchy plugin validate` **refuses a plugin folder that is itself a symlink** ("symlinks are not allowed inside a
+  plugin folder"); validate the repo path instead. The shell still discovers and runs the symlinked plugin, but always
+  logs `qmlscanner: Module path ... is outside of the config folder`, and **saving a file in the symlinked repo does
+  not hot-reload it** — `omarchy-restart-shell` is needed after edits.
+- A plugin enabled while the shell runs is not mounted on the bar until the shell restarts (`omarchy bar put` alone is
+  not enough).
+- QML gotcha: `service.caseColor` is a **string**, so `c.r` is `undefined` and `Qt.rgba(NaN, …)` gives black — the
+  widget drew an invisible black label. Fixed with a `readonly property color caseColour` (typed) before the mix.
+- One `WidgetButton` foreground serves both glyph and label, so the temperature is tinted with the case colour too,
+  not left in the bar's text colour.
+
+Verified: `omarchy plugin validate` OK (repo path), `omarchy agent look plugin` renders it with no QML errors,
+engine running as the plugin's child (`python3 -u .../caio.thermal-rgb/engine.py`), bar shows the blue fan glyph and
+`56°`, popup shows the temps, scale, fan table and both buttons. Still unverified: the popup's health lines (nothing is
+broken right now), cold boot, suspend/resume, shell restart with the widget mounted, and the 10-minute hold.
+
+## Next session
+1. Robustness: cold boot (does the 0x52 enable engage without a USB reset?), suspend/resume, shell restart with the
+   widget mounted, 10-minute hold, and the Reset LEDs button.
+2. Health lines: force a failure to see them (stop `coolercontrold`, or remove read access to the hidraw node).
+3. Heavy GPU load: a game, until the junction passes 60 °C and the GPU bar leaves blue.
+4. Measure the engine's CPU over 60 s idle (`/proc/<pid>/stat` fields 14+15).
+
 

@@ -1,0 +1,19 @@
+{
+  "bar.tooltip": "CPU %1 °C · GPU %2 °C · Intake %3 %",
+  "bar.tooltip.missing": "Thermal RGB engine is not running",
+  "popup.cpu": "CPU %1 °C",
+  "popup.gpu": "GPU %1 °C",
+  "popup.case": "Case LEDs",
+  "popup.gpu_led": "GPU LED",
+  "popup.fan": "%1 · %2 rpm · %3 %",
+  "popup.curves": "Fan curves",
+  "popup.reset": "Reset LEDs",
+  "health.service": "The plugin's service is not loaded: re-enable the plugin and reload the shell.",
+  "health.engine": "The engine is not running (%1): it restarts on its own, or check `python3 -u engine.py` by hand.",
+  "health.engine.crashed": "it stopped",
+  "health.fans": "No fan sensors (%1): the nct6687 module did not build for this kernel. Reinstall nct6687d-dkms-git and reboot.",
+  "health.coolercontrol": "CoolerControl is %1: the fans hold their last duty and the LEDs stop following the load.",
+  "health.board": "LED controller %1: check the /dev/hidraw permissions (the OpenRGB udev rule) or press Reset LEDs.",
+  "health.gpu_led": "GPU LED %1: check that /dev/i2c-* for the GPU is readable by your user.",
+  "health.curves": "No fan curves (%1): the engine fell back to its built-in points."
+}
