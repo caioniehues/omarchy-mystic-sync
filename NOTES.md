@@ -134,7 +134,7 @@ RAM/other RGB, GPU fan control, OpenRGB integration, a CoolerControl password ch
 | Colour source | The intake fans' actual duty (`nct6687` pwm3), 30 % floor = blue, 100 % = red. GPU LED: the GPU curve's duty at the current junction temp. |
 | Engine | Inside the plugin: the service runs it as a child process. No systemd units. |
 | Bar label | Tinted icon + hottest temperature (max of Tctl and GPU junction). |
-| Tint | One global correction for both fan models, calibrated by eye. |
+| Tint | None: raw HSV output (calibration found no correction worth having, 2026-11-30). |
 | Sleep/shutdown | Left to the board/BIOS. No code. |
 | Location | Git repo `~/Projects/omarchy-thermal-rgb`, symlinked to `~/.config/omarchy/plugins/caio.thermal-rgb`. |
 
@@ -180,8 +180,7 @@ Service.qml (Process + SplitParser) ── properties ──▶ BarWidget.qml (b
 - **Targets.** case x = (pwm3/255·100 − floor)/(100 − floor). GPU x = (interp(p_case_gpu, Tj) − floor)/(100 − floor).
   Both clamped to 0..1.
 - **Colour.** EMA x += (target − x)·(1 − e^(−dt/τ)), τ = 1 s. Hue = 240°·(1 − smoothstep(x)), then HSV(h, 1, 1) → RGB.
-  The board output then gets a global tint correction (per-channel gain + gamma, constants from the calibration
-  session) and is rounded to 8 bits. A frame goes out only when those 8-bit values change.
+  Output goes to the LEDs as-is: the tint calibration session found no correction worth having (see below).
 - **MysticLight.** Finds hidraw by `HID_ID … 0DB0:00000076`. `open()` sends the 0x52 enable once, then waits 100 ms
   (`SETTLE`). `show(rgb)` sends `53 25 06 00 00` + rgb×240 when the colour changes, and again every 1 s (`REFRESH`).
   Never sets the save byte. On OSError it closes the device and retries every 2 s.
@@ -194,8 +193,8 @@ Service.qml (Process + SplitParser) ── properties ──▶ BarWidget.qml (b
 - **Health** (in every status line): `fans` (nct6687 present), `coolercontrol` (`systemctl is-active` every 30 s),
   `board` and `gpu_led` (`ok | missing | denied | error`), `curves` (`ok | defaults`).
 - **Status line**: `{"cpu":62.1,"gpu":55.0,"hot":62.1,"fans":[{"label":"CPU Fan","rpm":657,"duty":30},…],
-  "case":"#1a40ff","gpu_led":"#0000ff","x":0.12,"health":{…}}`. Colours are reported before tint correction,
-  so the bar shows the intended colour.
+  "case":"#1a40ff","gpu_led":"#0000ff","x":0.12,"health":{…}}`. Colours go to both LEDs unchanged, so the bar
+  shows exactly what the hardware was told.
 
 ## Service.qml
 - `property var manifest` (injected). The script path is `manifest.__sourceDir + "/engine.py"`.
@@ -243,7 +242,9 @@ Service.qml (Process + SplitParser) ── properties ──▶ BarWidget.qml (b
 1. `engine.py` with MysticLight + tests, run by hand. Confirm the LEDs follow the intake duty.
 2. NitroGlow over i2c. Confirm it's smooth.
 3. manifest + Service.qml + BarWidget.qml, symlink, validate, look, `omarchy plugin enable`, `omarchy bar put`.
-4. Tint calibration: a few side-by-side checks of blue / light blue / cyan / green / yellow, then fix the gains.
+4. ~~Tint calibration~~: done — no correction (raw output). The intake fans read white/red/green correctly and
+   only show purple in the blue on the last 3 models (a splitter limitation); the GPU bar is pink at white but the
+   trial red-gain reduction was rejected as not worth it. `TINT` in `engine.py` does not exist by design.
 5. Robustness: shell restart, reboot, suspend. Then decide whether a USB reset at start is needed.
 6. Clean-up, with your OK: remove `~/.local/bin/rgb-temp` and the two old user units. Run `git init` and commit when you ask.
 
@@ -320,3 +321,40 @@ Stop it by killing the exact PIDs (`ps -eo pid,args`). Don't use `pkill -f`: it 
    - robustness checks (reboot/cold boot, suspend, shell restart, 10-min hold, Reset button);
    - clean-up.
 3. Still to measure: engine CPU over 60 s at idle (`/proc/<pid>/stat` fields 14+15).
+
+## Session 2026-11-30: build step 2 done (GPU LED), tint settled, clean-up
+- **NitroGlow in `engine.py`**: `i2c_bus()` finds `/sys/class/i2c-dev/i2c-*` by the name "AMDGPU DM i2c OEM bus"
+  (here `/dev/i2c-7`), class `NitroGlow` sets mode 0x10 = 0x06 at open and writes only the R/G/B registers that
+  changed (one 2-byte write each; the controller keeps the colour when the stream stops). No refresh needed.
+- **Curves**: `load_floor` became `load_curves` → `(floor, p_case_gpu curve)`; new `interp()` clamps at both ends;
+  `DEFAULT_GPU_CURVE` mirrors today's points. Status line gained `gpu_led` (colour before any correction) and
+  `health.gpu_led`; both devices are re-opened after a sleep (CLOCK_BOOTTIME check).
+- **Tests**: 12, `python3 -m unittest discover -s tests` → OK. New: interp clamping, `load_curves` floor + GPU
+  curve, i2c bus discovery by name, and `NitroGlow.show` writing only the changed channels.
+- **On the hardware**: real config → both LEDs blue, all health ok. GPU path proved with a temporary steeper curve
+  (`[[0,30],[40,100]]` via a patched `load_curves` default): at junction 46 °C the bar eased blue → green → yellow
+  → red over ~2 s, no i2c errors, and stayed red. **Not yet seen under real GPU load** — see below.
+- **Tint calibration (done, no correction)**: fans at #ffffff white, #ff0000 pure red, #00ff00 pure green; blue
+  #0000ff is deep blue on the first 3 fan models and purple on the last 3 (the splitter limitation NOTES predicted).
+  The GPU bar reads pink at white; a 20 % red-gain reduction was tried and rejected as not worth it. Decision:
+  raw HSV output, no `TINT` constants.
+- **Heavy GPU load is still unverified.** Unigine Superposition is unusable here: `/usr/bin/unigine-superposition`
+  sets `QT_QPA_PLATFORM=wayland;xcb` and aborts, and from a writable copy with `QT_QPA_PLATFORM=xcb` the engine
+  loads shaders then SIGABRTs in its script interpreter (black window). `superposition_cli -xml` prints its usage
+  and does nothing — XML/CLI automation is Pro-edition only. `vkcube --c 0` leaves the junction at 47 °C, and no
+  model is on disk for `llama-cli` (Vulkan) load. The real check needs a game: junction must pass 60 °C for the
+  bar to leave the floor.
+- **Clean-up done** (with the user's OK): removed `~/.local/bin/rgb-temp` and the user units `rgb-temp.service` +
+  `openrgb-server.service` (`systemctl --user daemon-reload` run). `git init` + first commit `8e3ede9`
+  ("Thermal RGB engine: Mystic Light board + Nitro Glow GPU LED").
+- Board and GPU LED were left holding #0000ff; no engine running.
+
+## Next session: build step 3 — the plugin
+1. `manifest.json` (id `caio.thermal-rgb`, kinds service + bar-widget, keepLoaded, defaultSection right, no schema),
+   `Service.qml` (Process + SplitParser, status properties, restart backoff, `resetLeds()`), `BarWidget.qml`
+   (WidgetButton + PopupCard), `i18n/en.json`; symlink to `~/.config/omarchy/plugins/caio.thermal-rgb`.
+2. `omarchy plugin validate`, `omarchy agent look plugin`, `omarchy plugin enable`, `omarchy bar put`.
+3. Robustness checks: shell restart, cold boot (does the 0x52 enable engage without a USB reset?), suspend/resume,
+   10-minute hold, Reset LEDs button.
+4. Measure engine CPU over 60 s idle (`/proc/<pid>/stat` fields 14+15).
+
