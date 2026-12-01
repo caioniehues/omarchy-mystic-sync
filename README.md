@@ -1,171 +1,113 @@
-# Mystic Sync
+# Thermal RGB
 
-An Omarchy bar widget and user service that colours your RGB by temperature or
-load: MSI Mystic Light ARGB headers and, directly over I²C, the graphics card.
-Everything goes through OpenRGB's SDK server; the daemon is plain Python
-(stdlib only).
+An Omarchy bar widget that colours the case fans and the graphics card by how
+hard the machine is working, and shows the temperatures, fan speeds and
+lighting health in the bar. It talks to the hardware directly (USB HID and
+I²C) from one stdlib-only Python script; no OpenRGB server.
 
-- Each zone follows one source: `cpu-temp`, `gpu-temp`, `cpu-load`,
-  `gpu-load`, `hottest`, `busiest` or `off`.
-- The value is mapped through a palette (`thermal`, `ice-fire`, `traffic`,
-  `violet`) and smoothed, so colours drift instead of flickering.
-- When Hyprland turns every screen off (Omarchy does this 5 s after locking),
-  the lights go dark; they come back within a quarter second of the screen.
-- Past a critical temperature (CPU 90 °C, GPU hotspot 100 °C by default)
-  every zone flashes red.
-- The bar icon takes the colour of the hottest zone; its panel shows each
-  zone's reading and lets you change source, palette and brightness, and has
-  a palette composer: set a colour for each temperature (stops are shown in
-  °C or % of the zone you preview, along with that source's range), and the
-  lights show the selected stop live.
-- Right-click the icon to pause. Paused or stopped, the daemon loads the OpenRGB
-  profile named in `restore_profile`.
+- Each LED follows a source: `fans` (the intake fans' duty from CoolerControl),
+  `gpu-curve` (the GPU fan curve's duty at the junction temperature),
+  `cpu-temp`, `gpu-temp`, `cpu-load` or `gpu-load`.
+- The level runs through a palette (`hue`, `thermal`, `ice-fire`, `traffic`,
+  `violet`, or your own) and is eased over about a second, so colours drift
+  instead of flickering.
+- When Hyprland turns every screen off, the LEDs go dark; they come back
+  within a quarter second of the screens.
+- The popup shows temperatures, each fan header, the palette with a marker at
+  the current level, a palette picker and a palette composer that shows the
+  selected stop live on the LEDs.
 
-Built and tested on an MSI B650 GAMING PLUS WIFI (MS-7E26, a 185-byte Mystic
-Light board) with a Sapphire Radeon RX 7800 XT Nitro+.
+Built for an MSI B650 GAMING PLUS WIFI (MS-7E26, a 185-byte Mystic Light board)
+with a Sapphire Radeon RX 7800 XT Nitro+. Other boards and cards are not
+supported: the GPU LED is only written on that card's PCI subsystem
+(`1da2:d475`).
 
 ## How it works
 
 ```
- /sys (k10temp, amdgpu)  ─►  mystic-sync.service  ──SDK──►  openrgb-server.service  ─►  MSI board (USB HID)
- /proc/stat                  (every 0.05 s)                 (openrgb --server)         Sapphire GPU (I²C)
-                                    │
-                                    └─►  $XDG_RUNTIME_DIR/mystic-sync/state.json  ─►  bar widget (Panel.qml)
+/sys hwmon (k10temp, amdgpu, nct6687) ─┐                      ┌─ 0x53 frames → /dev/hidraw* → Mystic Light → fans
+/proc/stat, gpu_busy_percent ──────────┼─ engine.py (4 Hz) ───┤
+/etc/coolercontrol/config.toml ────────┘   ≤ 30 fps easing    └─ regs 0x1A-0x1C → /dev/i2c-N → Nitro Glow → GPU LED
+          stdout: one JSON status line per second   ▲ stdin: reset, config, preview
+                        ▼                            │
+                 Service.qml ◄──── settings ──── BarWidget.qml
 ```
 
-Colours are only sent when a channel moves by 3 or more, plus every 5 s as a
-keepalive in case another OpenRGB client overwrote them.
+The plugin's service runs `engine.py` as a child process and restarts it if it
+dies. At start the engine USB-resets the board (it does not always take the
+per-LED mode otherwise), so the LEDs blink once on every shell restart.
 
 ## Install
 
-Needs `openrgb` (with its udev rules, so your user can open the board's
-hidraw device and the GPU's I²C bus) and `python3`.
+Needs `python3`, the `openrgb` package (only for its udev rules, which give
+your user the hidraw, I²C and USB permissions), `nct6687d-dkms-git` for the fan
+sensors, and CoolerControl for the fan curves.
 
 ```sh
-git clone https://github.com/caioniehues/omarchy-mystic-sync ~/Projects/omarchy-mystic-sync
-cd ~/Projects/omarchy-mystic-sync
-
-ln -s "$PWD" ~/.config/omarchy/plugins/caioniehues.mystic-sync
-ln -s "$PWD"/systemd/*.service ~/.config/systemd/user/
-mkdir -p ~/.config/mystic-sync && cp config.example.json ~/.config/mystic-sync/config.json
-
-systemctl --user daemon-reload
-systemctl --user enable --now openrgb-server mystic-sync
+ln -s ~/Projects/omarchy-thermal-rgb ~/.config/omarchy/plugins/caio.thermal-rgb
+omarchy plugin enable caio.thermal-rgb
+omarchy bar put caio.thermal-rgb --section right
+omarchy-restart-shell
 ```
 
-Then add the **Mystic Sync** widget to the bar. Before enabling, save your
-current lighting in OpenRGB as a profile named `pre-mystic-sync` (or set
-`restore_profile` to `""` to leave the lights as they are when paused).
+Run nothing else that drives these LEDs (OpenRGB, SignalRGB, the old
+mystic-sync units) at the same time: they would fight over the colours.
 
-## Configuration
+## Settings
 
-`~/.config/mystic-sync/config.json`, merged over the defaults in
-`bin/mysticlib.py`. The daemon re-reads it when it changes. Either edit it or
-use the CLI, which validates before writing:
+In the widget's settings (stored in `shell.json` with the bar entry):
 
-```sh
-bin/mystic-sync set zones.GPU.source=gpu-load brightness=60 palette=thermal
-bin/mystic-sync get       # effective config
-bin/mystic-sync status    # live readings, colours, connection state
-```
+| Key | Meaning | Default |
+|---|---|---|
+| `caseSource` | what the case fans follow | `fans` |
+| `gpuSource` | what the GPU LED follows | `gpu-curve` |
+| `palette` | palette name | `hue` |
+| `brightness` | 5–100 % | `100` |
+| `palettes` | custom palettes from the composer: name → 2–8 `[position 0..1, "#rrggbb"]` stops | `{}` |
 
-| Key | Meaning |
-|---|---|
-| `enabled` | `false` pauses and loads `restore_profile` |
-| `brightness` | 0–100 % |
-| `palette` | default palette: `thermal`, `ice-fire`, `traffic`, `violet` or a custom one |
-| `palettes.<name>` | a custom palette: 2–8 stops `[position, "#rrggbb"]`, rising from 0 to 1; `null` deletes it (refused while in use) |
-| `smoothing` | weight of a sample above the smoothed reading (20 per second), (0, 1]; 0.5 settles in about 0.2 s, 1 = no smoothing |
-| `decay` | the same for a sample below it; 0.05 fades out over about 3 s, so heat shows at once and cooling drifts |
-| `critical_flash`, `critical` | flash red at these raw readings |
-| `ranges.<source>` | `[low, high]` mapped to the palette's start and end |
-| `zones.<name>` | see below |
-
-A zone:
-
-```json
-"GPU": { "label": "Nitro+", "source": "gpu-temp", "device": "Sapphire", "index": 0, "leds": 1, "palette": "ice-fire" }
-```
-
-- `palette` (optional): this zone's palette instead of the default one;
-  `bin/mystic-sync set zones.GPU.palette=null` goes back to the default.
-- `device`: part of the OpenRGB controller name. Leave it out for the MSI
-  board (`"MSI"`).
-- `index`: zone number on that controller. On the MS-7E26: 0 JRGB1,
-  1 JRGB2, 2 JRAINBOW1, 3 JRAINBOW2. The Nitro+ has a single zone, 0.
-- `leds`: LED count. Only MSI zones are resized (JRAINBOW1 up to 200,
-  JRAINBOW2 up to 240), but 40 or fewer is far faster (see below); other
-  controllers have a fixed size, so give their real count.
-
-## The setup this repo is configured for
-
-- **JRAINBOW1** drives all six case fans and follows CPU temperature.
-- **JRAINBOW2 is physically dead.** It is a zone with source `off` anyway, so
-  the daemon holds it at 1 LED (see "40 LEDs or fewer" below).
-- **The GPU** used to take its lighting from the motherboard through its
-  "External Control" mode. With that header gone it is driven directly: the
-  Nitro+ has no Direct mode, so OpenRGB's custom mode falls back to its per-LED
-  Static mode, one LED for the whole card. The daemon also sets two of the
-  card's LED chip registers itself over I²C (`bin/glow.py`), because OpenRGB
-  never writes them (see "A power loss resets the Nitro+ LED chip" below).
+`cpu-temp` maps 40–90 °C, `gpu-temp` 40–100 °C (junction), loads 0–100 %.
+Invalid settings fall back to the defaults and show as a warning in the popup.
 
 ## Things learned the hard way
 
-- **Resize before custom mode.** On 185-byte MSI boards the header lengths
-  only reach the hardware in the "enable per-LED" packet that `SETCUSTOMMODE`
-  sends. Resizing afterwards changes OpenRGB's idea of the zone but not the
-  board's. Custom mode also re-initialises the headers, which blinks anything
-  attached, so the daemon only sends it at connect, after a config change that
-  resizes a zone, after resume and when un-pausing.
-- **Daisy-chained fans may not be in series.** The six fans here are
-  chained, but every fan receives the same data from LED 1 (the chain cable is
-  a parallel pass-through). Per-fan colours are impossible on such a chain, and
-  raising the LED count past the longest fan (about 15 here) changes nothing.
-- **Keep every MSI header at 40 LEDs or fewer, even unused ones.** OpenRGB 1.1
-  then sends each update as one HID report (~1 ms). If any header is longer, it
-  sends one report per header with a 13 ms sleep after each (~29 ms per update,
-  measured with strace). OpenRGB queues those writes in order, so at 20 updates
-  a second the slow path would fall behind. A header left out of `zones` keeps
-  whatever size OpenRGB last saved, so list it with source `off`. If a zone is
-  over 40, the daemon slows its loop to keep up.
-- **Mixed fan models render colours differently.** Fans 4–6 are a different
-  model with a much stronger blue. Pure red, green, blue, blue-violet, purple
-  and magenta look the same on both models; anything mixing green, or red with
-  a little blue, comes out bluer or more purple on fans 4–6. No amount of green
-  boost fixed it, so the `violet` palette uses only the colours matched by eye:
-  blue → blue-violet → purple → magenta, then a short step to red at 85–90 % of
-  the range.
-- **Don't order the OpenRGB server after `graphical-session.target`.**
-  mystic-sync is wanted by that target and ordered after the server, so the
-  server must not also be ordered after the target. That loop made systemd
-  silently drop both jobs at login.
-- **OpenRGB takes ~10–25 s to detect the MSI board.** The GPU shows up first.
-  The daemon keeps retrying (up to every 5 s) and reports which controller is
-  still missing.
-- **A power loss resets the Nitro+ LED chip.** A shutdown keeps standby power
-  on the card, but cutting power entirely resets its Nitro Glow chip (I²C
-  address `0x28` on the bus named `AMDGPU DM i2c OEM bus`): the strip length
-  (register `0x27`) drops to 6 LEDs, lighting only the first third of the
-  light bar, and the brightness (`0x3E`) to 0, so the card goes dark. OpenRGB
-  writes neither register, nor does Sapphire's TRIXX for the strip length.
-  Wherever the daemon re-prepares the lights, it reads both and restores 36 and
-  100 if they differ; this only happens on the RX 7800 XT Nitro+ (PCI subsystem
-  `1da2:d475`). To fix it by hand: `i2cset -y <bus> 0x28 0x27 36 b` and
-  `i2cset -y <bus> 0x28 0x3E 100 b`. The chip's register map, and how it was
-  worked out, are in `docs/nitro-glow.md`.
-- **Stopping the daemon loads `restore_profile`.** If that profile has the GPU
-  in External Control and the header is gone, the card goes dark while paused.
-  Save the profile again with a GPU colour.
+- **A power loss resets the Nitro+ LED chip.** A shutdown keeps standby
+  power, but cutting power entirely resets the strip length (register `0x27`)
+  to 6 LEDs, lighting a third of the bar, and the brightness (`0x3E`) to 0.
+  The engine reads both whenever it opens the chip and restores 36 and 100.
+  By hand: `i2cset -y <bus> 0x28 0x27 36 b` and `i2cset -y <bus> 0x28 0x3E 100 b`.
+  The register map is in `docs/nitro-glow.md`.
+- **The fans share one LED stream.** The six intake fans are on a parallel
+  splitter: every fan gets the same data from LED 1, so per-fan colours are
+  impossible. The engine fills all 240 slots with one colour.
+- **Mixed fan models render colours differently.** Fans 4–6 have a much
+  stronger blue. Pure red, green, blue, blue-violet, purple and magenta match on
+  both; anything mixing green, or red with a little blue, comes out bluer on
+  fans 4–6. The `violet` palette and the composer's swatches use only the
+  matched colours.
+- **The board drops a frame sent right after its enable report**, and readback
+  is stale, so a wedged board can't be detected. The engine waits 100 ms after
+  enabling, resends the frame every second, and offers Reset LEDs (a USB reset
+  as your user).
+- **Device numbers change between boots** (`hidraw0` → `hidraw6`, `i2c-7` →
+  `i2c-10`). Everything is found by name: hwmon by `name`, the board by USB id
+  `0db0:0076`, the GPU bus by name plus PCI subsystem.
+- More protocol evidence, captures and gotchas: `NOTES.md`, `docs/usb/`.
 
 ## Tests
 
 ```sh
 python3 -I -m unittest discover -s tests
-python3 -I -m unittest discover -s tests -p test_glow.py   # one file; -I rejects a tests/... path
+omarchy plugin validate ~/Projects/omarchy-thermal-rgb   # the repo path, not the symlink
 ```
 
-CI (`.github/workflows/tests.yml`) runs the suite and compiles `bin/mystic-sync`,
-which no test imports.
+CI (`.github/workflows/tests.yml`) runs the unit tests.
+
+## History
+
+This repo absorbed [omarchy-mystic-sync](https://github.com/caioniehues/omarchy-mystic-sync),
+an earlier version that drove the same LEDs through OpenRGB's SDK server. Its
+palettes, composer, screen-off handling and Nitro+ register fix live on here;
+its daemon, CLI and systemd units were dropped.
 
 ## License
 

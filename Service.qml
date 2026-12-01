@@ -5,7 +5,8 @@ import Quickshell.Io
 // The plugin's service: runs engine.py, which turns the intake fans' duty and the
 // GPU junction temperature into LED colours and drives the Mystic Light board and
 // the Nitro Glow GPU LED. The engine prints one JSON status line per second,
-// takes {"cmd":"reset"} on stdin, and exits when its stdin closes.
+// takes {"cmd":"reset"}, {"cmd":"config",...} (the widget's settings) and
+// {"cmd":"preview",...} on stdin, and exits when its stdin closes.
 Item {
   id: root
   visible: false
@@ -25,6 +26,9 @@ Item {
   readonly property string gpuColor: status.gpu_led !== undefined ? String(status.gpu_led) : ""
   readonly property real progress: status.x !== undefined ? Number(status.x) : 0
   readonly property var health: status.health !== undefined ? status.health : ({})
+  readonly property string palette: status.palette !== undefined ? String(status.palette) : "hue"
+  readonly property var palettes: status.palettes !== undefined ? status.palettes : ({})
+  readonly property var configErrors: status.config_errors !== undefined ? status.config_errors : []
   // "defaults" only means CoolerControl's config was unreadable, which the engine covers for.
   readonly property bool healthy: {
     for (var key in health)
@@ -41,6 +45,31 @@ Item {
     if (engine.running) engine.write("{\"cmd\":\"reset\"}\n")
   }
 
+  // The bar widget's settings; resent whenever the engine (re)starts.
+  property var config: ({})
+  function configure(settings) {
+    config = settings || {}
+    sendConfig()
+  }
+  function sendConfig() {
+    var msg = { cmd: "config" }
+    for (var key in config) if (key !== "cmd") msg[key] = config[key]
+    if (engine.running) engine.write(JSON.stringify(msg) + "\n")
+  }
+
+  // Shows a colour on one LED ("case" or "gpu") for the palette composer; "" ends it.
+  property var previewing: null
+  function preview(led, color) {
+    previewing = color !== "" ? { cmd: "preview", led: led, color: color } : null
+    if (engine.running) engine.write(JSON.stringify(previewing || { cmd: "preview" }) + "\n")
+  }
+  Timer {  // the engine drops a preview after 3 s, so a closed shell can't leave it stuck
+    interval: 1000
+    repeat: true
+    running: root.previewing !== null
+    onTriggered: if (engine.running) engine.write(JSON.stringify(root.previewing) + "\n")
+  }
+
   Process {
     id: engine
     command: ["python3", "-u", root.scriptPath]
@@ -51,6 +80,7 @@ Item {
     onStarted: {
       root.engineRunning = true
       root.startedAt = Date.now()
+      root.sendConfig()
     }
     onExited: {
       root.engineRunning = false

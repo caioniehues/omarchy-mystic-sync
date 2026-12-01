@@ -1,7 +1,10 @@
+import json
 import os
 import shutil
+import socket
 import sys
 import tempfile
+import threading
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -117,10 +120,139 @@ class Discovery(unittest.TestCase):
         self.assertEqual(os.path.basename(found), "hidraw0")
         self.assertEqual(engine.usb_device(found), "/dev/bus/usb/006/005")
 
-    def test_gpu_led_bus_found_by_name(self):
-        put(self.root, "class/i2c-dev/i2c-3/name", "AMDGPU DM i2c hw bus 0\n")
-        put(self.root, "class/i2c-dev/i2c-7/name", "AMDGPU DM i2c OEM bus\n")
-        self.assertEqual(engine.NitroGlow().find(), "/dev/i2c-7")
+    def bus(self, n, name, subsystem=None):
+        """/sys/class/i2c-dev/i2c-N like the kernel's: device -> the adapter under its PCI device."""
+        put(self.root, f"class/i2c-dev/i2c-{n}/name", name + "\n")
+        if subsystem:
+            pci = f"devices/gpu{n}"
+            put(self.root, f"{pci}/subsystem_vendor", subsystem[0] + "\n")
+            put(self.root, f"{pci}/subsystem_device", subsystem[1] + "\n")
+            os.makedirs(os.path.join(self.root, pci, f"i2c-{n}"))
+            os.symlink(os.path.join(self.root, pci, f"i2c-{n}"), os.path.join(self.root, f"class/i2c-dev/i2c-{n}/device"))
+
+    def test_gpu_led_bus_found_by_name_and_card(self):
+        self.bus(3, "AMDGPU DM i2c hw bus 0", ("0x1da2", "0xd475"))
+        self.bus(10, "AMDGPU DM i2c OEM bus", ("0x1da2", "0xd475"))
+        self.assertEqual(engine.NitroGlow().find(), "/dev/i2c-10")
+
+    def test_another_cards_oem_bus_is_ignored(self):
+        self.bus(4, "AMDGPU DM i2c OEM bus", ("0x1da2", "0xe471"))
+        self.bus(5, "AMDGPU DM i2c OEM bus")
+        self.assertIsNone(engine.NitroGlow().find())
+
+    def test_cpu_load_and_gpu_busy(self):
+        put(self.root, "class/hwmon/hwmon2/name", "amdgpu\n")
+        put(self.root, "class/hwmon/hwmon2/device/gpu_busy_percent", "37\n")
+        engine.PROC = os.path.join(self.root, "proc")
+        self.addCleanup(setattr, engine, "PROC", "/proc")
+        put(self.root, "proc/stat", "cpu  100 0 100 700 100 0 0 0 0 0\ncpu0 1 2 3 4 5\n")
+        s = engine.sensors()
+        self.assertEqual((s["gpu_load"], s["cpu_stat"]), (37, (800, 1000)))
+        self.assertAlmostEqual(engine.cpu_load(s["cpu_stat"], (900, 1300)), 200 / 3)
+        self.assertIsNone(engine.cpu_load(None, (900, 1300)))
+
+
+class Sources(unittest.TestCase):
+    S = {"intake_pwm": 255, "gpu": 70.0, "cpu": 65.0, "cpu_load": 25.0, "gpu_load": None}
+
+    def test_each_source_maps_to_a_level(self):
+        curve = [(0.0, 30), (60.0, 30), (80.0, 65)]
+        level = lambda src: engine.source_level(src, self.S, 30, curve)  # noqa: E731
+        self.assertEqual(level("fans"), 1.0)
+        self.assertEqual(level("gpu-curve"), 0.25)
+        self.assertEqual(level("cpu-temp"), 0.5)
+        self.assertEqual(level("gpu-temp"), 0.5)
+        self.assertEqual(level("cpu-load"), 0.25)
+        self.assertIsNone(level("gpu-load"))
+
+
+class Palettes(unittest.TestCase):
+    def test_stops_blend_and_clamp(self):
+        stops = engine.PALETTES["ice-fire"]
+        self.assertEqual(engine.palette_colour(stops, 0.25), (85, 80, 255))
+        self.assertEqual(engine.palette_colour(stops, -1), (0, 160, 255))
+        self.assertEqual(engine.palette_colour(stops, 2), (255, 0, 30))
+
+    def test_paint_uses_hue_builtin_or_custom(self):
+        cfg, _ = engine.parse_config({"palette": "dusk", "palettes": {"dusk": [[0, "#0000ff"], [1, "#ff0000"]]}})
+        self.assertEqual(engine.paint(0.5, cfg), (128, 0, 128))
+        self.assertEqual(engine.paint(0.5, engine.parse_config({})[0]), (0, 255, 0))
+        self.assertEqual(engine.paint(1, engine.parse_config({"palette": "violet"})[0]), (255, 0, 0))
+
+
+class ConfigCommand(unittest.TestCase):
+    def test_defaults(self):
+        self.assertEqual(engine.parse_config({}), (engine.DEFAULT_CONFIG, []))
+
+    def test_valid_settings_are_taken(self):
+        cfg, errors = engine.parse_config({"cmd": "config", "caseSource": "cpu-temp", "gpuSource": "gpu-load",
+                                           "brightness": 40, "palette": "traffic"})
+        self.assertEqual(errors, [])
+        self.assertEqual((cfg["caseSource"], cfg["gpuSource"], cfg["brightness"], cfg["palette"]),
+                         ("cpu-temp", "gpu-load", 40, "traffic"))
+
+    def test_bad_settings_fall_back_and_are_reported(self):
+        good = [[0, "#000000"], [1, "#ffffff"]]
+        cfg, errors = engine.parse_config({
+            "caseSource": "nope", "brightness": "60", "palette": "bad name",
+            "palettes": {"bad name": good, "thermal": good, "short": [[0, "#000000"]],
+                         "unsorted": [[0, "#000000"], [0.7, "#000000"], [0.5, "#000000"], [1, "#ffffff"]],
+                         "notcolour": [[0, "red"], [1, "#ffffff"]], "ok": good}})
+        self.assertEqual(list(cfg["palettes"]), ["ok"])
+        self.assertEqual((cfg["caseSource"], cfg["brightness"], cfg["palette"]), ("fans", 100, "hue"))
+        self.assertEqual(len(errors), 8)
+        self.assertEqual(engine.parse_config({"palettes": []})[1], ["palettes must be a map"])
+        self.assertEqual(engine.parse_config({"brightness": True})[0]["brightness"], 100)
+
+    def test_status_palettes_fit_the_status_line(self):
+        many = {f"p{i}": [[i / 7, "#123456"] for i in range(8)] for i in range(20)}
+        cfg, _ = engine.parse_config({"palettes": many})
+        self.assertEqual(len(cfg["palettes"]), engine.MAX_PALETTES)
+        self.assertLess(len(json.dumps(engine.palettes_for_status(cfg))), 4000)
+
+
+class Outputs(unittest.TestCase):
+    def test_each_led_gets_its_own_colour(self):
+        self.assertEqual(engine.outputs((255, 0, 0), (0, 0, 255), 100, False, None), ((255, 0, 0), (0, 0, 255)))
+
+    def test_brightness_dark_and_preview(self):
+        self.assertEqual(engine.outputs((255, 0, 0), (0, 0, 255), 50, False, None), ((128, 0, 0), (0, 0, 128)))
+        self.assertEqual(engine.outputs((255, 0, 0), (0, 0, 255), 100, True, ("gpu", (1, 2, 3))),
+                         ((0, 0, 0), (0, 0, 0)))
+        self.assertEqual(engine.outputs((255, 0, 0), (0, 0, 255), 100, False, ("gpu", (0, 255, 0))),
+                         ((255, 0, 0), (0, 255, 0)))
+
+
+class Screens(unittest.TestCase):
+    def hypr(self, monitors):
+        """Fake Hyprland instance answering one j/monitors request; returns the runtime dir."""
+        runtime = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, runtime)
+        os.makedirs(os.path.join(runtime, "hypr", "stale"))
+        open(os.path.join(runtime, "hypr", "stale", ".socket.sock"), "w").close()  # not a socket: skipped
+        os.makedirs(os.path.join(runtime, "hypr", "live"))
+        srv = socket.socket(socket.AF_UNIX)
+        srv.bind(os.path.join(runtime, "hypr", "live", ".socket.sock"))
+        srv.listen(1)
+
+        def serve():
+            conn, _ = srv.accept()
+            with conn:
+                conn.recv(64)
+                conn.sendall(json.dumps(monitors).encode())
+            srv.close()
+        threading.Thread(target=serve, daemon=True).start()
+        return runtime
+
+    def test_dark_only_when_every_monitor_is_off(self):
+        self.assertTrue(engine.screens_off(self.hypr([{"dpmsStatus": False}, {"dpmsStatus": False}])))
+        self.assertFalse(engine.screens_off(self.hypr([{"dpmsStatus": False}, {"dpmsStatus": True}])))
+        self.assertFalse(engine.screens_off(self.hypr([])))
+
+    def test_no_hyprland_keeps_lights_on(self):
+        runtime = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, runtime)
+        self.assertFalse(engine.screens_off(runtime))
 
 
 class NitroGlowWrites(unittest.TestCase):
@@ -138,6 +270,14 @@ class NitroGlowWrites(unittest.TestCase):
         self.dev.show((0, 10, 255))
         self.assertEqual(self.writes, [bytes((0x1A, 0)), bytes((0x1B, 0)), bytes((0x1C, 255)),
                                        bytes((0x1B, 10))])
+
+    def test_restore_writes_only_what_a_power_loss_reset(self):
+        regs = {0x27: 6, 0x3E: 100}
+        self.dev._read = regs.get
+        self.assertEqual(self.dev.restore(), [0x27])
+        self.assertEqual(self.writes, [bytes((0x27, 36))])
+        regs[0x27] = 36
+        self.assertEqual(self.dev.restore(), [])
 
 
 if __name__ == "__main__":

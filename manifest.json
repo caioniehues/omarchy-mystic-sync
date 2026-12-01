@@ -5,7 +5,7 @@
   "version": "1.0.0",
   "author": "caio",
   "license": "MIT",
-  "description": "Shows fan and GPU load as a blue to green to yellow to red colour on the case and GPU LEDs, and the temperatures, fan speeds and lighting health in the bar.",
+  "description": "Colours the case and GPU LEDs by fan duty, temperature or load through a palette, goes dark with the screens, and shows the temperatures, fan speeds and lighting health in the bar.",
   "kinds": ["service", "bar-widget"],
   "keepLoaded": true,
   "entryPoints": { "service": "Service.qml", "barWidget": "BarWidget.qml" },
@@ -14,6 +14,13 @@
     "description": "Temperatures, fans and the thermal LED colour",
     "category": "System",
     "allowMultiple": false,
-    "defaultSection": "right"
+    "defaultSection": "right",
+    "defaults": { "caseSource": "fans", "gpuSource": "gpu-curve", "palette": "hue", "brightness": 100 },
+    "schema": [
+      { "key": "caseSource", "type": "enum", "label": "Case LEDs follow", "options": ["fans", "gpu-curve", "cpu-temp", "gpu-temp", "cpu-load", "gpu-load"], "defaultValue": "fans", "description": "fans: intake fan duty. gpu-curve: the GPU fan curve at the junction temperature. Temperatures map 40-90 °C (CPU) and 40-100 °C (GPU junction)." },
+      { "key": "gpuSource", "type": "enum", "label": "GPU LED follows", "options": ["fans", "gpu-curve", "cpu-temp", "gpu-temp", "cpu-load", "gpu-load"], "defaultValue": "gpu-curve" },
+      { "key": "palette", "type": "string", "label": "Palette", "defaultValue": "hue", "description": "hue, thermal, ice-fire, traffic, violet, or a palette made in the widget's composer." },
+      { "key": "brightness", "type": "integer", "label": "Brightness (%)", "min": 5, "max": 100, "step": 5, "defaultValue": 100 }
+    ]
   }
 }

@@ -1,11 +1,11 @@
 # Sapphire Nitro Glow V3 chip (RX 7800 XT Nitro+)
 
 The card's LED microcontroller, as found when a power cut left the light bar
-dark and then a third lit. `bin/glow.py` restores the two registers a power cut
+dark and then a third lit. `NitroGlow.restore` in `engine.py` restores the two registers a power cut
 resets; everything else here is reference for the next time the LEDs misbehave.
 
 - I²C address `0x28` on the bus sysfs names `AMDGPU DM i2c OEM bus`
-  (`/dev/i2c-7` on this machine; find it by name, the number can change).
+  (the number changes between boots: `i2c-7`, later `i2c-10`; find it by name and PCI subsystem).
 - PCI `1002:747e`, subsystem `1da2:d475`.
 - Read and write with `i2cget -y <bus> 0x28 <reg> b` / `i2cset -y <bus> 0x28 <reg> <value> b`
   (`i2c-tools`); `i2cdump -y -r 0x00-0x7f <bus> 0x28 b` shows them all.
@@ -13,7 +13,7 @@ resets; everything else here is reference for the next time the LEDs misbehave.
 ## Registers
 
 "Writes" says who sets the register: OpenRGB 1.1's Nitro Glow V3 controller,
-Sapphire's TRIXX 11.2.0, or this daemon.
+Sapphire's TRIXX 11.2.0, or this engine.
 
 | Reg | Meaning | TRIXX default | Writes |
 |---|---|---|---|
@@ -26,16 +26,16 @@ Sapphire's TRIXX 11.2.0, or this daemon.
 | `0x16` | serial speed | 200 | OpenRGB, TRIXX |
 | `0x1A`–`0x1C` | red, green, blue | | OpenRGB, TRIXX |
 | `0x20`, `0x21` | written by TRIXX (enums of its newer V4 chip); 0–2 and 3 changed nothing here | | TRIXX |
-| `0x27` | LED strip length: 6 lights a third of the bar, 18 more, 36 all of it (exact count not bisected) | | mystic-sync (36) |
+| `0x27` | LED strip length: 6 lights a third of the bar, 18 more, 36 all of it (exact count not bisected) | | engine.py (36) |
 | `0x29` | music volume (audio mode) | | |
-| `0x3E` | brightness: 6 dim, 100 bright | 6 | TRIXX, mystic-sync (100) |
+| `0x3E` | brightness: 6 dim, 100 bright | 6 | TRIXX, engine.py (100) |
 
 - TRIXX writes nothing outside `0x0F`–`0x1C`, `0x20`, `0x21` and `0x3E`.
 - OpenRGB's driver has a `SetBrightness`, but its RGB controller never calls it.
 - A full power loss (not a shutdown: standby power keeps the chip alive) resets
   `0x27` to 6 and `0x3E` to 0. Runway also stayed dark until `0x11`–`0x16` got
   TRIXX's defaults, so those were probably reset as well; only custom mode,
-  which the daemon uses, ignores them.
+  which the engine uses, ignores them.
 
 ## Telling a firmware setting from dead LEDs
 
