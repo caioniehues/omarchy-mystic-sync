@@ -115,7 +115,7 @@ In the widget's settings (stored in `shell.json` with the bar entry):
 
 | Key | Meaning | Default |
 |---|---|---|
-| `enabled` | off pauses: board and GPU run their own rainbow (the panel's switch) | `true` |
+| `enabled` | off pauses: board and GPU run their resting looks, `restBoard` and `restGpu` (the panel's switch) | `true` |
 | `caseSource` | what the case fans follow | `fans` |
 | `gpuSource` | what the GPU LED follows | `gpu-curve` |
 | `palette` | case palette name (`hue`, `omarchy`, `thermal`, `ice-fire`, `traffic`, `violet`, or custom) | `hue` |
@@ -148,7 +148,7 @@ Invalid settings fall back to the defaults and show as a warning in the popup.
   splitter: every fan gets the same data from LED 1, so per-fan colours are
   impossible. Fans 1–3 have 10–12 LEDs, fans 4–6 have 8–9 (checked by eye,
   NOTES.md). `solid` and `breathe` fill all 240 slots with one colour; `wave`
-  animates a 16-LED ring pattern, longer than any fan, so a fan shows part of
+  animates a 12-LED ring, as long as the biggest fans, so fans 4–6 show part of
   it; `dual` puts the case colour on slots 0–7 (JRGB1, JRGB2 and the fans'
   LEDs 1–6) and the GPU colour on slots 8+.
 - **Mixed fan models render colours differently.** Fans 4–6 have a much

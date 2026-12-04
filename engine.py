@@ -45,8 +45,6 @@ I2C_SLAVE, I2C_SMBUS = 0x0703, 0x0720  # linux/i2c-dev.h
 I2C_SMBUS_READ, I2C_SMBUS_BYTE_DATA = 1, 2
 NITRO_BUS = "AMDGPU DM i2c OEM bus"
 NITRO_CARD = ("0x1da2", "0xd475")  # PCI subsystem of the RX 7800 XT Nitro+: don't write to another card's chip
-# Temporary, for the cold-boot test: while this file exists the engine skips its once-per-boot USB reset.
-COLD_BOOT_TEST = os.path.expanduser("~/.cache/thermal-rgb-skip-boot-reset")
 
 SOURCES = ("fans", "gpu-curve", "cpu-temp", "gpu-temp", "cpu-load", "gpu-load", "hottest", "busiest", "off")
 EFFECTS = ("solid", "breathe", "wave", "dual")
@@ -102,7 +100,7 @@ DEFAULT_CONFIG = {
     "restBoard": "rainbow-wave",
     "restGpu": "rainbow",
 }
-MAX_PALETTES = 12     # keeps the status line under Service.qml's 8 KB limit
+MAX_PALETTES = 12     # keeps the status line well under Service.qml's 16 KB limit
 PREVIEW_TTL = 3.0     # Service.qml refreshes a preview every second; a stale one is dropped
 SWEEP_DURATION = 4.0  # seconds for a 0 -> 1 -> 0 composer sweep test
 
@@ -376,7 +374,7 @@ def parse_config(msg):
             cfg[key] = msg[key]
         elif key in msg:
             errors.append(f"{key} must be one of " + ", ".join(SOURCES))
-    known = set(BUILTIN_NAMES) | set(cfg["palettes"])
+    known = (*BUILTIN_NAMES, *cfg["palettes"])  # a tuple, as SOURCES is: a list or map in a setting is unknown, not a crash
     if "palette" in msg and msg["palette"] in known:
         cfg["palette"] = msg["palette"]
     elif "palette" in msg:
@@ -394,7 +392,7 @@ def parse_config(msg):
             errors.append("effect must be one of " + ", ".join(EFFECTS))
     for key, looks in (("restBoard", BOARD_RESTS), ("restGpu", GPU_RESTS)):
         if key in msg:
-            if msg[key] in looks:
+            if msg[key] in tuple(looks):
                 cfg[key] = msg[key]
             else:
                 errors.append(f"{key} must be one of " + ", ".join(looks))
@@ -843,7 +841,7 @@ class MysticLight:
         kernel `reset ... USB device` line that USB health monitors count. `marker` holds the boot_id of the
         last reset; a failed reset writes none, so the next start retries and its error stays visible."""
         boot = read(f"{PROC}/sys/kernel/random/boot_id")
-        if (boot and read(marker) == boot) or os.path.exists(COLD_BOOT_TEST):
+        if boot and read(marker) == boot:
             self.retry_at = 0.0
             self.open()
             return
@@ -970,7 +968,7 @@ class NitroGlow:
 
 def service_active(name):
     try:
-        return subprocess.run(["systemctl", "is-active", "--quiet", name], timeout=5).returncode == 0
+        return subprocess.run(["/usr/bin/systemctl", "is-active", "--quiet", name], timeout=5).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
 

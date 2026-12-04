@@ -8,7 +8,7 @@ import qs.Ui
 
 // Thermal RGB: the bar icon shows the hottest temperature in the live case colour; the panel shows the readings and
 // owns the settings. The engine runs in Service.qml.
-// IPC: omarchy-shell caio.thermal-rgb open|close|toggle|pause|resume|togglePause|lightsOff|status
+// IPC: omarchy-shell caio.thermal-rgb open|close|show|hide|toggle|pause|resume|togglePause|lightsOff|status
 Panel {
   id: root
   moduleName: "caio.thermal-rgb"

@@ -31,7 +31,7 @@
       "restGpu": "rainbow"
     },
     "schema": [
-      { "key": "enabled", "type": "boolean", "label": "Enabled", "defaultValue": true, "description": "Off pauses Thermal RGB: the board and the GPU run their own rainbow." },
+      { "key": "enabled", "type": "boolean", "label": "Enabled", "defaultValue": true, "description": "Off pauses Thermal RGB: the board and the GPU run their own effects, set by Fans while paused and GPU LED while paused." },
       { "key": "caseSource", "type": "enum", "label": "Case LEDs follow", "options": ["fans", "gpu-curve", "cpu-temp", "gpu-temp", "cpu-load", "gpu-load", "hottest", "busiest", "off"], "defaultValue": "fans", "description": "fans: intake fan duty. gpu-curve: the GPU fan curve at the junction temperature. hottest/busiest: whichever of CPU and GPU is further into its range. Ranges are set in the widget's composer (defaults 40-90 °C CPU, 40-100 °C GPU junction)." },
       { "key": "gpuSource", "type": "enum", "label": "GPU LED follows", "options": ["fans", "gpu-curve", "cpu-temp", "gpu-temp", "cpu-load", "gpu-load", "hottest", "busiest", "off"], "defaultValue": "gpu-curve" },
       { "key": "palette", "type": "string", "label": "Case palette", "defaultValue": "hue", "description": "hue, omarchy, thermal, ice-fire, traffic, violet, or a palette made in the widget's composer." },

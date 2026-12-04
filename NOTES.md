@@ -20,7 +20,7 @@ Machine: MSI B650 GAMING PLUS WIFI (MS-7E26), Ryzen 5 7600X, Sapphire RX 7800 XT
 
 ## RGB hardware
 - GPU: Sapphire Nitro Glow V3 chip over i2c (`i2c-dev` loaded at boot); register map in `docs/nitro-glow.md`.
-- Board: Mystic Light USB 0db0:0076, 185-byte protocol, `/dev/hidraw*` (user-writable via OpenRGB udev rule).
+- Board: Mystic Light USB 0db0:0076, 185-byte protocol, `/dev/hidraw*` (user-writable through `99-thermal-rgb.rules` or OpenRGB's udev rules).
 - The 6 intake fans are **addressable (ARGB) fans on a splitter**: every fan gets the same LED stream.
   Fans 1–3 have 10–12 LEDs, fans 4–6 have 8–9: LEDs 1–7 green / 8+ blue split every fan, 2026-12-04 (the old
   bisection, "the last 3 didn't show slots >8", was wrong).
@@ -134,7 +134,7 @@ The engine exits when stdin closes, so hold a FIFO open:
 ```
 D=$(mktemp -d) && mkfifo $D/in
 setsid sh -c "exec sleep 3600 > $D/in" </dev/null >/dev/null 2>&1 &
-setsid sh -c "exec python3 -u ~/Projects/omarchy-thermal-rgb/engine.py < $D/in > $D/out.log 2> $D/err.log" </dev/null &
+setsid sh -c "exec python3 -u ~/.config/omarchy/plugins/caio.thermal-rgb/engine.py < $D/in > $D/out.log 2> $D/err.log" </dev/null &
 echo '{"cmd":"reset"}' > $D/in     # USB-reset the controller
 tail -1 $D/out.log | jq .           # status
 ```

@@ -342,6 +342,11 @@ class ConfigCommand(unittest.TestCase):
         cfg, errors = engine.parse_config({"restBoard": "disco", "restGpu": 4})
         self.assertEqual((cfg["restBoard"], cfg["restGpu"], len(errors)), ("rainbow-wave", "rainbow", 2))
 
+    def test_names_that_are_not_text_fall_back(self):  # a list or map here used to stop the engine
+        cfg, errors = engine.parse_config({"palette": ["x"], "gpuPalette": {}, "restBoard": [], "restGpu": {}})
+        self.assertEqual((cfg["palette"], cfg["gpuPalette"], cfg["restBoard"], cfg["restGpu"], len(errors)),
+                         ("hue", "", "rainbow-wave", "rainbow", 4))
+
     def test_refresh_curves_loads_on_first_call_and_caches_by_mtime(self):
         path = Config().write('[[profiles]]\nuid = "p_case_cpu"\nspeed_profile = [[0.0, 25], [90.0, 100]]\n'
                               '[[profiles]]\nuid = "p_case_gpu"\nspeed_profile = [[0.0, 25], [100.0, 100]]\n')
@@ -567,9 +572,8 @@ class BoardBootReset(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.root)
         put(self.root, "sys/kernel/random/boot_id", "boot-a\n")
         self.marker = os.path.join(self.root, "marker")
-        for name, value in (("PROC", self.root), ("COLD_BOOT_TEST", os.path.join(self.root, "skip"))):
-            self.addCleanup(setattr, engine, name, getattr(engine, name))
-            setattr(engine, name, value)
+        self.addCleanup(setattr, engine, "PROC", engine.PROC)
+        engine.PROC = self.root
         self.board = engine.MysticLight()
         self.calls, self.reset_ok = [], True
         self.board.reset = lambda: self.calls.append("reset") or self.reset_ok
@@ -588,12 +592,6 @@ class BoardBootReset(unittest.TestCase):
         self.board.boot_reset(self.marker)
         self.board.boot_reset(self.marker)
         self.assertEqual(self.calls, ["reset", "reset"])
-
-    def test_cold_boot_test_file_skips_the_reset(self):
-        put(self.root, "skip", "")
-        self.board.boot_reset(self.marker)
-        self.assertEqual(self.calls, ["open"])
-        self.assertFalse(os.path.exists(self.marker))
 
 
 class NitroGlowWrites(unittest.TestCase):

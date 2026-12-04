@@ -114,7 +114,7 @@ Item {
 
   Process {
     id: engine
-    command: ["python3", "-u", root.scriptPath]
+    command: ["/usr/bin/python3", "-u", root.scriptPath]
     running: root.scriptPath !== ""
     stdinEnabled: true
     stdout: SplitParser { onRead: function(line) { root.readStatus(line) } }
