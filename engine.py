@@ -321,7 +321,7 @@ def fan_span(source, chains):
 
 
 def role_settings(config, cpu_model=None):
-    """What each role runs by, for Setup's FANS section: {role: {"function": its TUNE_FIELDS, "smoothing": EMA seconds
+    """What each role runs by, for the fan view's FAN TUNING: {role: {"function": its TUNE_FIELDS, "smoothing": EMA seconds
     or 0, "offset": its overlay's static offset or None, "range": [lowest, highest] duty, "profile"}}, from its first
     header's first curve."""
     names = config.get("devices", {})
@@ -610,7 +610,7 @@ class CoolerControl:
             fd = os.open(self.token_path, os.O_RDONLY | os.O_NOFOLLOW)
         except FileNotFoundError:
             self._set_auth("none")
-            raise CCError("no CoolerControl token yet: add one in Setup") from None
+            raise CCError("no CoolerControl token yet: add one in the fan view") from None
         with os.fdopen(fd) as f:
             token = f.read().strip()
         req = urllib.request.Request(self.api + path, method=method,
