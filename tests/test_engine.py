@@ -1,7 +1,6 @@
-import json
 import http.client
 import http.server
-import urllib.parse
+import json
 import os
 import shutil
 import socket
@@ -10,9 +9,11 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.parse
+from typing import ClassVar
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-import engine  # noqa: E402
+import engine
 
 # Frame 31 of docs/usb/mystic2.pcapng: the enable report that made the board take per-LED frames.
 CAPTURED_ENABLE = bytes.fromhex(
@@ -106,9 +107,8 @@ class Packets(unittest.TestCase):
 
 class Config(unittest.TestCase):
     def write(self, text):
-        f = tempfile.NamedTemporaryFile("w", suffix=".toml", delete=False)
-        f.write(text)
-        f.close()
+        with tempfile.NamedTemporaryFile("w", suffix=".toml", delete=False) as f:
+            f.write(text)
         self.addCleanup(os.unlink, f.name)
         return f.name
 
@@ -293,12 +293,12 @@ class Discovery(unittest.TestCase):
 
 
 class Sources(unittest.TestCase):
-    S = {"fans": [{"duty": 100}] * 6, "gpu": 70.0, "cpu": 65.0, "cpu_load": 25.0, "gpu_load": None}
+    S: ClassVar[dict] = {"fans": [{"duty": 100}] * 6, "gpu": 70.0, "cpu": 65.0, "cpu_load": 25.0, "gpu_load": None}
 
     def test_each_source_maps_to_a_level(self):
         chains = {"fan3": {"graphs": [{"source": "cpu", "points": [(0.0, 30), (90.0, 100)]},
                                       {"source": "gpu", "points": [(0.0, 30), (60.0, 30), (80.0, 65)]}], "offset": None}}
-        level = lambda src: engine.source_level(src, self.S, engine.RANGES, chains)  # noqa: E731
+        level = lambda src: engine.source_level(src, self.S, engine.RANGES, chains)
         self.assertEqual(level("fans"), 1.0)
         self.assertEqual(level("gpu-curve"), 0.5)   # 47.5 % at 70 °C, halfway along the GPU curve's 30-65 %
         self.assertEqual(level("cpu-temp"), 0.5)

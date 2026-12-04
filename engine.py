@@ -12,23 +12,25 @@ import colorsys
 import ctypes
 import fcntl
 import glob
+import itertools
 import json
 import math
 import os
+import queue
 import re
 import select
 import signal
 import socket
 import subprocess
 import sys
-import time
-import queue
 import threading
+import time
 import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from typing import ClassVar
 
 SYS = "/sys"
 DEV = "/dev"
@@ -65,7 +67,7 @@ SENSE = 0.25  # sensor read interval, seconds
 GAMMA = 2.2   # perceptual brightness curve for Mystic Light LEDs
 STALL_DUTY = 30  # with no curves to read, a fan driven at this duty or more should be spinning
 
-HIDIOCSFEATURE = lambda size: (3 << 30) | (size << 16) | (ord("H") << 8) | 0x06  # noqa: E731
+HIDIOCSFEATURE = lambda size: (3 << 30) | (size << 16) | (ord("H") << 8) | 0x06
 USBDEVFS_RESET = (ord("U") << 8) | 20
 I2C_SLAVE, I2C_SMBUS = 0x0703, 0x0720  # linux/i2c-dev.h
 I2C_SMBUS_READ, I2C_SMBUS_BYTE_DATA = 1, 2
@@ -509,7 +511,7 @@ def plan_change(profiles, assigned, fans, graph_fn, offset, label, new_uid):
         elif p.get("p_type") in ("Mix", "Overlay") and depth < 4:
             new = dict(p, member_profile_uids=[rebuild(m, depth + 1) for m in p["member_profile_uids"]])
             if depth == 0 and p["p_type"] == "Overlay" and offset is not None:
-                new["offset_profile"] = [[int(round(d)), int(round(o))] for d, o in offset]
+                new["offset_profile"] = [[round(d), round(o)] for d, o in offset]
         else:
             new = p
         out = uid
@@ -534,7 +536,7 @@ def plan_edit(profiles, assigned, fan, graphs, offset, label, new_uid):
     overlay's (duty, offset) points or None. Raises ValueError for points CoolerControl would refuse."""
     for points in graphs:
         if (len(points) < 2 or any(not 0 <= d <= 100 or not 0 <= t <= 150 for t, d in points)
-                or any(b[0] <= a[0] for a, b in zip(points, points[1:]))):
+                or any(b[0] <= a[0] for a, b in itertools.pairwise(points))):
             raise ValueError("a curve needs 2 or more points, rising in temperature, at 0-100 %")
     if offset is not None and (not offset or any(not 0 <= d <= 100 or not -100 <= o <= 100 for d, o in offset)):
         raise ValueError("an offset is 0-100 % against -100 to 100 points")
@@ -543,7 +545,7 @@ def plan_edit(profiles, assigned, fan, graphs, offset, label, new_uid):
     def place(p):
         if not unplaced:
             raise ValueError("more curves under this header than were sent")
-        points = [[float(t), int(round(d))] for t, d in unplaced.pop(0)]
+        points = [[float(t), round(d)] for t, d in unplaced.pop(0)]
         if points == [[float(t), int(d)] for t, d in p["speed_profile"]]:
             return p
         return dict(p, speed_profile=points, temp_min=min(points[0][0], p.get("temp_min", points[0][0])),
@@ -1098,7 +1100,7 @@ def interp(points, t):
     """Linear interpolation of a [(temp, duty), ...] curve, clamped at both ends."""
     if t <= points[0][0]:
         return points[0][1]
-    for (t0, d0), (t1, d1) in zip(points, points[1:]):
+    for (t0, d0), (t1, d1) in itertools.pairwise(points):
         if t <= t1:
             return d0 + (d1 - d0) * (t - t0) / (t1 - t0) if t1 > t0 else d1
     return points[-1][1]
@@ -1177,7 +1179,7 @@ def blend_colour(c0, c1, f, space="rgb"):
 def palette_colour(stops, x, space="rgb"):
     """Blend between the two stops around x in the requested colour space."""
     x = max(0.0, min(1.0, x))
-    for (p0, c0), (p1, c1) in zip(stops, stops[1:]):
+    for (p0, c0), (p1, c1) in itertools.pairwise(stops):
         if x <= p1:
             f = 0 if p1 == p0 else (x - p0) / (p1 - p0)
             return blend_colour(c0, c1, f, space)
@@ -1477,7 +1479,7 @@ def i2c_bus(name, card):
 
 
 def hexcolour(rgb):
-    return "#%02x%02x%02x" % tuple(rgb)
+    return "#{:02x}{:02x}{:02x}".format(*rgb)
 
 
 def enable_packet():
@@ -1699,7 +1701,7 @@ class NitroGlow:
     REG_BRIGHTNESS = 0x3E
     MODE_CUSTOM = 0x06
     # A full power loss resets these: strip length to 6 LEDs (a third of the bar), brightness to 0.
-    SETTINGS = {0x27: 36, 0x3E: 100}
+    SETTINGS: ClassVar[dict[int, int]] = {0x27: 36, 0x3E: 100}
     RETRY = 2.0
 
     def __init__(self):
@@ -1801,7 +1803,7 @@ class NitroGlow:
 
 def service_active(name):
     try:
-        return subprocess.run(["/usr/bin/systemctl", "is-active", "--quiet", name], timeout=5).returncode == 0
+        return subprocess.run(["/usr/bin/systemctl", "is-active", "--quiet", name], timeout=5, check=False).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
 
