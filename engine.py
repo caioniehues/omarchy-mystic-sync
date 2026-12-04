@@ -83,6 +83,8 @@ GPU_RESTS = {"rainbow": ((0x15, 100), (0x10, 0)), "runway": ((0x11, 30), (0x12, 
 SCREENSAVER_COMM = "omarchy-screens"  # /usr/lib/omarchy-screensaver/omarchy-screensaver, cut to 15 characters
 STALL_TICKS = 3  # status seconds at 0 rpm before a driven fan counts as stopped, so a spin-up isn't flagged
 LAG_POINTS, LAG_TICKS = 10, 10  # duty points off target, for this many status seconds: "Auto Fan" unwinds slowly
+CPU_CRIT, CRIT_TICKS = 95.0, 10  # AMD's Tjmax for the 7600X, held this many status seconds: Zen 4 boosts until it gets there
+GPU_CRIT = 110.0  # junction, for a card that doesn't report temp2_crit (this one does: 110 °C)
 
 # Built-in stop lists (kept as lists for compatibility); blend spaces are in PALETTE_SPACES.
 PALETTES = {
@@ -366,11 +368,16 @@ def draft_level(chain, graphs, offset, source, temps, role):
     return min(1.0, max(0.0, (duty - lo) / max(1.0, hi - lo)))
 
 
-def load_cc(cpu_model, path=COOLERCONTROL_CONFIG):
-    """(resolve_chains, role_settings) from one read of CoolerControl's config, or ({}, {}) when it can't be read."""
+def load_cc(cpu_model, path=COOLERCONTROL_CONFIG, held=None):
+    """(resolve_chains, role_settings) from one read of CoolerControl's config, or ({}, {}) when it can't be read. held
+    maps each held header to the profile it had ({fan: uid}, from hold.json), so a held fan still shows the curve its
+    Release brings back."""
     try:
         with open(path, "rb") as f:
             config = tomllib.load(f)
+        board = next((uid for uid, name in config.get("devices", {}).items() if name == "nct6687"), None)
+        for fan, uid in (held or {}).items():
+            config.setdefault("device-settings", {}).setdefault(board, {})[fan] = {"profile_uid": uid}
         return resolve_chains(config, cpu_model), role_settings(config, cpu_model)
     except (OSError, tomllib.TOMLDecodeError, KeyError, TypeError, ValueError, AttributeError):
         return {}, {}
@@ -542,7 +549,7 @@ class CoolerControl:
         self.identify_path = os.path.join(state_dir, "identify.json")
         self.hold_path = os.path.join(state_dir, "hold.json")
         self.state = {"auth": "none", "busy": False, "error": "", "identify": "", "mode": "",
-                      "snapshot": os.path.exists(self.snapshot_path),
+                      "snapshot": os.path.exists(self.snapshot_path), "snapshot_info": self.snapshot_info(),
                       "hold": {r: h["duty"] for r, h in self.held().items()}}
         self.jobs = queue.Queue()
         if start:
@@ -563,7 +570,8 @@ class CoolerControl:
         except Exception as e:  # noqa: BLE001 - the worker's boundary: one surprise (StopIteration, IncompleteRead) must not end it
             self.state = dict(self.state, error=(str(e) or type(e).__name__)[:200])
         finally:
-            self.state = dict(self.state, busy=False, snapshot=os.path.exists(self.snapshot_path))
+            self.state = dict(self.state, busy=False, snapshot=os.path.exists(self.snapshot_path),
+                              snapshot_info=self.snapshot_info())
 
     def _set_auth(self, auth):
         self.state = dict(self.state, auth=auth)
@@ -756,16 +764,29 @@ class CoolerControl:
         self.save(self.snapshot_path, {"profiles": list(now["profiles"].values()),
                                        "functions": list(now["functions"].values()),
                                        "sensors": list(now["sensors"].values()), "assigned": now["assigned"],
-                                       "mode": active, "created": {"profiles": [], "functions": [], "sensors": [], "modes": []}})
+                                       "mode": active, "created": {"profiles": [], "functions": [], "sensors": [], "modes": []},
+                                       "taken": time.time()})
         return True
 
-    def _hold(self, role, duty):
+    def snapshot_info(self):
+        """For the Restore dialog: when the snapshot was taken (None for one older than this field) and how many of each
+        thing Restore deletes, or None without a snapshot."""
+        try:
+            with open(self.snapshot_path) as f:
+                snap = json.load(f)
+            return dict({kind: len(uids) for kind, uids in snap["created"].items()}, taken=snap.get("taken"))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return None
+
+    def _hold(self, role, duty, minimum=None):
         """Runs a role's fans at a fixed duty until released, kept in hold.json so a restart doesn't lose their curves,
-        nor the Mode the first hold cleared."""
+        nor the Mode the first hold cleared. minimum is the duty the CPU cooler's curve asks for now: never less."""
         if role not in ROLES:
             raise ValueError("unknown fan role")
         if type(duty) is not int or not 20 <= duty <= 100:
             raise ValueError("a held speed is 20-100 %")
+        if minimum is not None and duty < minimum:
+            raise ValueError(f"the CPU cooler needs {minimum} % or more now (its curve), so it can't be held lower")
         board, assigned = self.board()
         held = self.held()
         before = held.get(role, {}).get("fans") or {f: assigned[f] for f in ROLES[role]}
@@ -886,21 +907,31 @@ def chain_duty(chain, temps):
     return max(0.0, min(100.0, duty))
 
 
-def fan_status(fans, chains, temps, counts):
+def fan_status(fans, chains, temps, counts, held=None):
     """The fans with what drives them: profile, target duty, the fans sharing the profile, and lagging once duty and
-    target stay over LAG_POINTS apart for LAG_TICKS calls in a row (counts carries the runs between calls)."""
+    target stay over LAG_POINTS apart for LAG_TICKS calls in a row (counts carries the runs between calls). A held fan
+    ({fan: duty}) also carries held, and is never lagging: it runs off its curve on purpose."""
     labels = {f"fan{i}": f["label"] for i, f in enumerate(fans, 1)}
+    held = held or {}
     out = []
     for i, f in enumerate(fans, 1):
         chain = chains.get(f"fan{i}")
         target = chain_duty(chain, temps) if chain else None
         off = target is not None and f["duty"] is not None and abs(f["duty"] - target) > LAG_POINTS
-        counts[f["label"]] = counts.get(f["label"], 0) + 1 if off else 0
+        counts[f["label"]] = counts.get(f["label"], 0) + 1 if off and f"fan{i}" not in held else 0
         out.append(dict(f, channel=f"fan{i}", profile=chain["profile"] if chain else "", target=None if target is None else round(target),
                         lagging=counts[f["label"]] >= LAG_TICKS,
                         shared_with=[labels.get(o, o) for o in chain["shared_with"]] if chain else [],
-                        graphs=chain["graphs"] if chain else [], offset=chain["offset"] if chain else None))
+                        graphs=chain["graphs"] if chain else [], offset=chain["offset"] if chain else None,
+                        **({"held": held[f"fan{i}"]} if f"fan{i}" in held else {})))
     return out
+
+
+def overheated(s, ticks, gpu_crit):
+    """Which of "cpu" and "gpu" is too hot: the CPU at CPU_CRIT or more for CRIT_TICKS calls in a row (ticks carries
+    the run between calls), the GPU junction at its critical temperature at once."""
+    ticks["cpu"] = ticks.get("cpu", 0) + 1 if s["cpu"] is not None and s["cpu"] >= CPU_CRIT else 0
+    return ["cpu"] * (ticks["cpu"] >= CRIT_TICKS) + ["gpu"] * (s["gpu"] is not None and s["gpu"] >= gpu_crit)
 
 
 def interp(points, t):
@@ -1612,7 +1643,9 @@ def run(board, gpu_led):
     # CoolerControl names the CPU's sensor device by the model name.
     cpu_model = next((line.split(":", 1)[1].strip() for line in (read(f"{PROC}/cpuinfo") or "").split("\n")
                       if line.startswith("model name")), None)
-    chains, config_mtime, lag_counts = {}, object(), {}
+    amdgpu = hwmon("amdgpu")
+    gpu_crit = ((read_int(f"{amdgpu}/temp2_crit") if amdgpu else None) or GPU_CRIT * 1000) / 1000
+    chains, config_mtime, lag_counts, hot_ticks = {}, object(), {}, {}
     roles, mode = {}, ""
     cc, cc_at, cc_plan = CoolerControl(), 0.0, None
     labels = {}
@@ -1650,7 +1683,8 @@ def run(board, gpu_led):
             except OSError:
                 mtime = None
             if mtime != config_mtime:   # CoolerControl rewrites it after every change
-                (chains, roles), config_mtime = load_cc(cpu_model), mtime
+                held = {fan: uid for h in cc.held().values() for fan, uid in h["fans"].items()}
+                (chains, roles), config_mtime = load_cc(cpu_model, held=held), mtime
             mode = active_mode()
         if now >= sense_at:
             s, sense_at = sensors(), now + SENSE
@@ -1702,10 +1736,14 @@ def run(board, gpu_led):
             temps = [t for t in (s["cpu"], s["gpu"]) if t is not None]
             floors = {labels[fan]: rng[0] for fan in labels if (rng := chain_range(chains.get(fan)))}
             stopped = stalled(s["fans"], stall_counts, STALL_DUTY, floors)
+            held = {fan: duty for role, duty in cc.state["hold"].items() for fan in ROLES[role]}
+            if overheated(s, hot_ticks, gpu_crit) and held and cc.jobs.empty() and not cc.state["busy"]:
+                for role in cc.state["hold"]:   # too hot to keep a fan off its curve
+                    cc.submit("release", role)
             status = {"cpu": s["cpu"], "gpu": s["gpu"], "hot": max(temps) if temps else None,
                       "cpu_load": None if s["cpu_load"] is None else round(s["cpu_load"]), "gpu_load": s["gpu_load"],
                       "fans": [dict(f, stalled=f["label"] in stopped)
-                               for f in fan_status(s["fans"], chains, {"cpu": s["cpu"], "gpu": s["gpu"]}, lag_counts)],
+                               for f in fan_status(s["fans"], chains, {"cpu": s["cpu"], "gpu": s["gpu"]}, lag_counts, held)],
                       "gpu_fan": s["gpu_fan"], "cc": dict(cc.state, mode=mode), "cc_plan": cc_plan, "roles": roles,
                       "case": hexcolour(rgb), "gpu_led": hexcolour(gpu_rgb),
                       "x": round(x, 3), "gpu_x": round(gx, 3), "enabled": cfg["enabled"],
@@ -1794,7 +1832,12 @@ def run(board, gpu_led):
                 elif cmd == "cc_pressure":
                     cc.submit("pressure", msg.get("pressure"))
                 elif cmd == "cc_hold" and msg.get("role") in ROLES:
-                    cc.submit("hold", msg["role"], msg.get("duty"))
+                    need = None   # the CPU cooler never below what its curve asks for now; flat out if that's unknown
+                    if msg["role"] == "cpu":
+                        chain = chains.get(ROLES["cpu"][0])
+                        need = chain_duty(chain, {"cpu": s["cpu"], "gpu": s["gpu"]}) if s and chain else None
+                        need = 100 if need is None else math.ceil(need)
+                    cc.submit("hold", msg["role"], msg.get("duty"), need)
                 elif cmd == "cc_release" and msg.get("role") in ROLES:
                     cc.submit("release", msg["role"])
                 elif cmd == "cc_preview" and chains.get(msg.get("fan")) and isinstance(msg.get("graphs"), list):

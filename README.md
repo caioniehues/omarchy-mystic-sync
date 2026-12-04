@@ -52,9 +52,14 @@ I²C) from one stdlib-only Python script; no OpenRGB server.
   down, always reaching 0/100 %, and temperature smoothing (an `Auto EMA` custom
   sensor); for exhaust also the pressure (how far it runs below intake). A setting other
   fans share is copied for the role. HOLD A SPEED pins a role at 20–100 % until
-  Release, kept across engine restarts; the last Release makes the Mode active again
-  that the hold cleared. Restore undoes all of it: profiles, functions,
-  sensors, assignments and Modes.
+  Release, after a dialog, kept across engine restarts; the last Release makes the Mode
+  active again that the hold cleared. The CPU cooler is never held below what its curve
+  asks for at that moment, and every hold is released by itself when the CPU stays at
+  95 °C for 10 s or the GPU junction reaches its critical temperature (110 °C on this
+  card). A held fan's card reads "HELD AT n %" over the curve it goes back to, and the
+  bar shows a pin (󰐃) and names the hold in its tooltip. Restore undoes all of it:
+  profiles, functions, sensors, assignments and Modes; its dialog says when the snapshot
+  was taken and how many of each it deletes, and whether the active Mode is one of them.
 - The keyboard panel (`omarchy-shell caio.thermal-rgb toggle`) opens on a header
   with the live CPU/GPU temperatures and loads and the pause switch, over three tabs
   (`Overview` / `Compose` / `Setup`): a 60 s CPU/GPU thermal sparkline,

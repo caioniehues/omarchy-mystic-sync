@@ -8,6 +8,7 @@ import socket
 import sys
 import tempfile
 import threading
+import time
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -153,6 +154,23 @@ class Config(unittest.TestCase):
         self.assertEqual(out[3]["shared_with"], ["F5", "F6"])
         out = engine.fan_status(fans, chains, {"cpu": 30.0, "gpu": 30.0}, counts)  # on target clears at once
         self.assertEqual([f["lagging"] for f in out], [False, False, False, True, True, True])  # exhaust asks for 25
+
+    def test_a_held_fan_keeps_its_curve_and_is_not_lagging(self):
+        path = self.write(cc_config([[40.0, 40], [72.0, 100]], [[40.0, 40], [72.0, 100]])
+                          .replace('fan1 = { profile_uid = "cooler" }', "fan1 = { speed_fixed = 60 }"))
+        chains = engine.load_cc("Test CPU", path, held={"fan1": "cooler"})[0]
+        self.assertEqual(chains["fan1"]["profile"], "Cooler")
+        fans, counts = [{"label": f"F{i}", "rpm": 900, "duty": 60} for i in range(1, 7)], {}
+        for _ in range(engine.LAG_TICKS):
+            out = engine.fan_status(fans, chains, {"cpu": 30.0, "gpu": 30.0}, counts, {"fan1": 60})
+        self.assertEqual((out[0]["held"], out[0]["lagging"], out[1]["lagging"], "held" in out[1]), (60, False, True, False))
+
+    def test_too_hot_is_the_cpu_for_ten_seconds_or_the_gpu_at_its_limit(self):
+        ticks = {}
+        for _ in range(engine.CRIT_TICKS - 1):
+            self.assertEqual(engine.overheated({"cpu": 96.0, "gpu": 60.0}, ticks, 110.0), [])
+        self.assertEqual(engine.overheated({"cpu": 96.0, "gpu": 110.0}, ticks, 110.0), ["cpu", "gpu"])
+        self.assertEqual(engine.overheated({"cpu": 94.0, "gpu": None}, ticks, 110.0), [])   # a dip starts over
 
     def test_bad_or_missing_config_gives_nothing(self):   # so every fan source holds its colour and health says why
         self.assertEqual(engine.load_cc("Test CPU", "/nonexistent/config.toml"), ({}, {}))
@@ -921,6 +939,21 @@ class CoolerControlRoles(unittest.TestCase):
         self.client.submit("release", "cpu")
         self.run_jobs()
         self.assertEqual((self.cc.active, self.cc.assigned["fan1"], self.cc.assigned["fan4"]), ("m", "cooler", "exhaust"))
+
+    def test_the_cpu_cooler_is_never_held_below_its_curve(self):
+        self.client.submit("hold", "cpu", 40, 55)
+        self.assertIn("55 %", self.run_jobs()["error"])
+        self.assertEqual(self.cc.assigned["fan1"], "cooler")
+        self.client.submit("hold", "cpu", 60, 55)
+        self.assertEqual((self.run_jobs()["hold"], self.cc.assigned["fan1"]), ({"cpu": 60}, "manual 60"))
+
+    def test_the_restore_dialog_knows_what_restore_deletes(self):
+        self.assertIsNone(self.client.state["snapshot_info"])
+        self.cc.proposal = self.silent_cpu()
+        self.client.submit("preset", "Silent", "Performance")
+        info = self.run_jobs()["snapshot_info"]
+        self.assertAlmostEqual(info.pop("taken"), time.time(), delta=60)
+        self.assertEqual(info, {"profiles": 1, "functions": 1, "sensors": 1, "modes": 1})
 
     def test_restore_also_lets_go_of_a_hold(self):
         self.client.submit("tune", "cpu", {"deviance": 2.0}, None)

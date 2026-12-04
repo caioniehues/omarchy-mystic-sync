@@ -38,8 +38,11 @@ Panel {
   readonly property string glyph: warn ? "󱑬" : "󰈐"
   readonly property string hotText: !service || service.hot === null
     ? "" : Commons.I18n.formatNumber(Math.round(service.hot)) + "°"
+  // A pin beside the temperature while a fan role is held off its curve.
+  readonly property var heldRoles: Object.keys(cc.hold || {})
+  readonly property string heldMark: heldRoles.length > 0 ? "󰐃" : ""
   // A vertical bar stacks the temperature under the glyph, as the clock stacks its lines.
-  readonly property var verticalLines: hotText === "" ? [glyph] : [glyph, hotText]
+  readonly property var verticalLines: [glyph].concat(hotText === "" ? [] : [hotText], heldMark === "" ? [] : [heldMark])
 
   readonly property var problems: {
     var out = []
@@ -116,7 +119,7 @@ Panel {
 
   // ---- curve editing in the wide view; the engine talks to CoolerControl ----
   readonly property var cc: service && service.cc ? service.cc
-    : ({ auth: "none", busy: false, error: "", identify: "", snapshot: false })
+    : ({ auth: "none", busy: false, error: "", identify: "", snapshot: false, snapshot_info: null, hold: {} })
   readonly property bool canEdit: cc.auth === "ok" && !cc.busy
   // Edits not applied yet, by header: { graphs: [[[°C, %], ...], ...], offset: [[%, points]] or null }.
   property var drafts: ({})
@@ -327,8 +330,23 @@ Panel {
     service.ccSend({ cmd: "cc_plan", id: planId, fan: fan.channel, graphs: d.graphs, offset: d.offset })
   }
   function askRestore() {
+    const info = cc.snapshot_info
+    var msg = info && info.taken
+      ? strings.t("confirm.restore.when").arg(new Date(info.taken * 1000).toLocaleString(Qt.locale(Commons.I18n.formatLocale), Locale.ShortFormat))
+      : strings.t("confirm.restore")
+    const made = info ? ["profiles", "functions", "sensors", "modes"].filter(k => info[k] > 0)
+      .map(k => strings.tn("count." + k, info[k]).arg(Commons.I18n.formatNumber(info[k]))) : []
+    if (made.length > 0) msg += " " + strings.t("confirm.restore.deletes").arg(made.join(", "))
+    // Thermal RGB names its Modes so (engine.py _preset), and Restore deletes every one it made.
+    if (info && info.modes > 0 && modeName.indexOf("Thermal RGB \u00b7 ") === 0)
+      msg += " " + strings.t("confirm.restore.active").arg(modeName)
     confirmKind = "restore"
-    confirmMessage = strings.t("confirm.restore")
+    confirmMessage = msg
+    confirmOpen = true
+  }
+  function askHold() {
+    confirmKind = "hold"
+    confirmMessage = strings.t("confirm.hold").arg(strings.t("role." + tuneRole)).arg(Commons.I18n.formatNumber(holdDuty))
     confirmOpen = true
   }
   function closeConfirm() {
@@ -343,6 +361,8 @@ Panel {
       service.ccSend({ cmd: "cc_restore" })
       drafts = ({})
       tuneDraft = ({ fields: {}, smoothing: undefined, pressure: undefined })
+    } else if (confirmKind === "hold") {
+      service.ccSend({ cmd: "cc_hold", role: tuneRole, duty: holdDuty })
     } else if (confirmKind === "preset" && pendingPreset) {
       service.ccSend({ cmd: "cc_preset", cpu: pendingPreset.cpu, case: pendingPreset.case })
     } else if (confirmKind === "tune") {
@@ -957,7 +977,7 @@ Panel {
     radius: Style.cornerRadius
     color: Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.04)
     border.width: hasCursor || isEdited ? 2 : 1
-    border.color: fan.stalled ? button.activeColor : fan.lagging ? Commons.Color.warning
+    border.color: fan.stalled ? button.activeColor : fan.lagging || fan.held !== undefined ? Commons.Color.warning
       : hasCursor || isEdited ? Commons.Color.accent : Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.15)
 
     Column {
@@ -1026,12 +1046,13 @@ Panel {
         width: parent.width
         wrapMode: Text.WordWrap
         textFormat: Text.PlainText
-        color: card.fan.stalled ? button.activeColor : card.fan.lagging ? Commons.Color.warning
+        color: card.fan.stalled ? button.activeColor : card.fan.lagging || card.fan.held !== undefined ? Commons.Color.warning
           : card.isEdited || root.cc.identify === card.fan.channel ? Commons.Color.accent : card.dim
         font.family: Style.font.family
         font.pixelSize: Style.font.caption
-        font.bold: card.fan.stalled === true || card.fan.lagging === true || card.isEdited
+        font.bold: card.fan.stalled === true || card.fan.lagging === true || card.fan.held !== undefined || card.isEdited
         text: card.fan.stalled ? strings.t("popup.fan.stalled")
+          : card.fan.held !== undefined ? strings.t("cards.held").arg(Commons.I18n.formatNumber(card.fan.held))
           : card.fan.lagging ? strings.t("cards.lagging")
           : root.cc.identify === card.fan.channel ? strings.t("cards.identifying")
           : card.isEdited ? strings.t("cards.edited")
@@ -1192,7 +1213,7 @@ Panel {
     bar: root.bar
     foreground: root.ink
     active: root.warn
-    text: root.vertical ? "" : root.glyph + (root.hotText === "" ? "" : " " + root.hotText)
+    text: root.vertical ? "" : root.glyph + (root.hotText === "" ? "" : " " + root.hotText) + (root.heldMark === "" ? "" : " " + root.heldMark)
     labelVisible: !root.vertical
     hasVisualContent: true
     fixedHeight: root.vertical ? root.verticalLines.length * Style.bar.iconSlot : -1
@@ -1204,6 +1225,9 @@ Panel {
         .arg(Commons.I18n.formatNumber(Math.round(root.service.cpu)))
         .arg(Commons.I18n.formatNumber(Math.round(root.service.gpu)))
         .arg(Commons.I18n.formatNumber(intake))
+      if (root.heldRoles.length > 0)
+        base = strings.t("bar.tooltip.held").arg(base).arg(root.heldRoles.map(r => strings.t("fans.held_role")
+          .arg(strings.t("role." + r)).arg(Commons.I18n.formatNumber(root.cc.hold[r]))).join(", "))
       return root.warn ? strings.t("bar.tooltip.warn").arg(base) : base
     }
     onPressed: function(mouseButton) {
@@ -2503,7 +2527,7 @@ Panel {
                   bordered: true
                   foreground: root.popupText
                   enabled: root.canEdit
-                  onClicked: root.service.ccSend({ cmd: "cc_hold", role: root.tuneRole, duty: root.holdDuty })
+                  onClicked: root.askHold()
                 }
                 Button {
                   visible: root.cc.hold && root.cc.hold[root.tuneRole] !== undefined

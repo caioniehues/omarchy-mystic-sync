@@ -95,14 +95,15 @@ Times are for the agent doing the work, verification included.
    → verify: tests for each removed value falling back; a new test asserts the manifest enums equal the engine's
    tuples, so they can't drift again; live, pause and turn the screens off (`hyprctl dispatch dpms off`): LEDs dark.
 
-### 4. Hold made safe, Restore made clear (about 1.5 h)
+### 4. Hold made safe, Restore made clear (about 1.5 h) — done
 
 1. H2: a held role shows "Held at n %" on its cards, in the bar tooltip and as a small mark on the bar glyph.
 2. Hold asks first, through the same confirm dialog as Apply.
 3. The CPU cooler can't be held below what its curve asks for now; the engine releases any hold by itself when the
    CPU or GPU temperature reaches its alert threshold (phase 8's numbers).
-4. M3: the Restore dialog names the snapshot's date (file mtime) and counts what goes: profiles, functions, sensors,
-   Modes, including the active one.
+4. M3: the Restore dialog names the snapshot's date and counts what goes: profiles, functions, sensors, Modes,
+   including the active one. Built: the file's mtime changes with every thing created, so new snapshots store a
+   `taken` time; the one made before this change has none, and its dialog leaves the date out.
 5. L6: `hold: {}` in the panel's fallback `cc` object.
    → verify: tests for the floor and the auto-release; live: hold exhaust at 60 %, see the card and tooltip, release,
    `config.toml` byte-identical; `omarchy agent look plugin` logs no error.
