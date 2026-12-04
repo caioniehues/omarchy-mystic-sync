@@ -83,7 +83,8 @@ Panel {
   readonly property var paletteNames: Object.keys(palettes)
   // The engine's lists (engine.py LISTS), empty until it first reports.
   readonly property var lists: service ? service.lists
-    : ({ sources: [], effects: [], palettes: [], board_rests: [], gpu_rests: [], max_palettes: 0, max_scenes: 0 })
+    : ({ sources: [], effects: [], palettes: [], board_rests: [], gpu_rests: [], max_palettes: 0, max_scenes: 0,
+         roles: [], presets: [] })
   readonly property var builtinPalettes: lists.palettes
   readonly property var sourceList: lists.sources
   readonly property var effectList: lists.effects
@@ -256,8 +257,8 @@ Panel {
   }
 
   // ---- the fan view's controls: CoolerControl presets as Modes, and each role's tuning ----
-  readonly property var presetNames: ["Silent", "Balanced", "Performance"]
-  readonly property var roleNames: ["cpu", "intake"]
+  readonly property var presetNames: lists.presets
+  readonly property var roleNames: lists.roles
   readonly property var roles: service && service.roles ? service.roles : ({})
   // FAN PRESETS' rows, {group: {role, fans, preset}}: the cooler line, then each intake header (engine.py preset_status).
   readonly property var presets: service && service.presets ? service.presets : ({})

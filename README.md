@@ -130,7 +130,7 @@ tested under Node.
 
 The status line carries the readings every second; palettes, fan roles, each
 fan's curves and the engine's lists (sources, built-in palettes, resting looks,
-the custom palette limit) come only when they change, and `Service.qml` keeps the
+fan roles, presets, the custom palette limit) come only when they change, and `Service.qml` keeps the
 last of each. `Service.qml` also keeps the temperature history, in memory: 1 min of
 1 s readings, 10 min of 10 s averages and 1 h of 1 min averages, each point with
 its minimum and maximum.

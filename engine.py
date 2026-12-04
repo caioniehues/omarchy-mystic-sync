@@ -132,7 +132,8 @@ MAX_SCENES = 8
 SCENE_KEYS = ("caseSource", "gpuSource", "palette", "gpuPalette", "effect", "brightness")   # what a scene saves
 # What the panel offers, sent once per start so it keeps no copies (engine.py is the one list).
 LISTS = {"sources": SOURCES, "effects": EFFECTS, "palettes": BUILTIN_NAMES, "board_rests": tuple(BOARD_RESTS),
-         "gpu_rests": tuple(GPU_RESTS), "max_palettes": MAX_PALETTES, "max_scenes": MAX_SCENES}
+         "gpu_rests": tuple(GPU_RESTS), "max_palettes": MAX_PALETTES, "max_scenes": MAX_SCENES,
+         "roles": tuple(ROLES), "presets": PRESETS}
 PREVIEW_TTL = 3.0     # Service.qml refreshes a preview every second; a stale one is dropped
 SWEEP_DURATION = 4.0  # seconds for a 0 -> 1 -> 0 composer sweep test
 

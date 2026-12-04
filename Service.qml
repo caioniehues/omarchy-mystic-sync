@@ -35,7 +35,7 @@ Item {
   property var presets: ({})
   property var curves: ({})
   property var lists: ({ sources: [], effects: [], palettes: [], board_rests: [], gpu_rests: [], max_palettes: 0,
-                         max_scenes: 0 })
+                         max_scenes: 0, roles: [], presets: [] })
   property var palettes: ({})
   // The saved lighting scenes, as the engine took them (engine.py SCENE_KEYS): {name: {caseSource, ...}}.
   property var scenes: ({})
