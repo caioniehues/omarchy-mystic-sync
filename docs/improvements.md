@@ -1,0 +1,187 @@
+# Improvements: plan
+
+Status: approved 2026-12-04, at `3c7a3c9`. Built from the interview on the same day and from
+`docs/review.md` (finding ids such as H1, M2, C4, S5 refer to it). Evidence labels: [D] checked directly ·
+[I] inferred · [U] unverified.
+
+## Decisions (interview, 2026-12-04)
+
+| Topic | Choice |
+| --- | --- |
+| Way of working | This plan first, then one phase at a time, each with tests, docs and a commit |
+| Bugs fixed | H1, M1, M2, M3, plus L4, L5, L6 and the docs drift (review §4) |
+| Hold a speed | Kept and made safe (H2) |
+| Cut | C1 header routing · C3 sources `exhaust-fans`, `max-fans` · C4 effects `breathe`, `wave`, `dual` · C6 media off · C7 Night Light dim |
+| Kept | C2 Hold · C5 palette per preset · C8 drag preview · C9 CI workflow |
+| Paused and screens off | The LEDs go dark (L9) |
+| Alerts | Desktop notification, and the LEDs flash red (over paused and dark), on a stall or critical temperature; fixed thresholds |
+| New features | Gauge effect · lighting scenes · game mode · longer history · fan control moved to the Fans view (L8) |
+| Code health | Split `Panel.qml` into files · build the panel on first open (M4) · S1–S3 · `Colour.js` (S4) · one CoolerControl loader, one list source, a smaller status line (S5, S10, L2) |
+| Live writes while verifying | LEDs and CoolerControl both allowed; the state is put back afterwards and `config.toml` compared byte for byte |
+| Git | Commit `docs/review.md` and this plan first, then one commit per phase |
+| Gauge (plan review) | Fills over LEDs 1–8, so every fan shows the full range; LEDs 9–12 of fans 1–3 stay in the level colour; unlit LEDs off |
+| CPU alert (plan review) | 95 °C held for 10 s |
+| Hold safety (plan review) | Refuse below the CPU curve's current duty, and release any hold when an alert fires |
+| Game mode (plan review) | While any window tagged `game` is open; back 30 s after the last one closes |
+| Alert notifications (plan review) | Critical when it starts, low urgency when it clears |
+| Scenes (plan review) | Chips on Overview, under the palette |
+
+Not picked, left as they are: L1 (the Overview fan list rebuilt each second), L3 beyond what S5 removes, and L7 (header
+meta cut short).
+
+## Facts this plan rests on
+
+- [D] The amdgpu hwmon reports its own limits: junction `temp2_crit` 110 °C, `temp2_emergency` 115 °C, edge
+  `temp1_crit` 100 °C. k10temp reports no limit. AMD lists 95 °C as the 7600X's Tjmax
+  ([amd.com, Ryzen 5 7600X](https://www.amd.com/en/products/processors/desktops/ryzen/7000-series/amd-ryzen-5-7600x.html)),
+  and Zen 4 boosts until it reaches it [I], so 95 °C under a long all-core
+  load is the cooler at its limit, not a fault.
+- [D] Omarchy tags every game window `game` (`$OMARCHY_PATH/default/hypr/apps/games.lua`: content type `game`,
+  class `steam_app_<id>`, `steam_proton`). `hyprctl activewindow -j` lists tags with a `*` suffix (`"firefox-based-browser*"`).
+  Hyprland 0.57.2 also has `contentType`, which games rarely set (hyprwm/Hyprland discussion #10548).
+- [D] `/etc/coolercontrol/modes.json` is world-readable and lists every Mode (`modes`: name, uid) and
+  `current_active_mode`. Two Thermal RGB Modes exist now.
+- [D] A plugin can ship several QML files: `omarchy.elsewhen` has 12, used as types by file name.
+  `omarchy plugin validate` refuses symlinks only.
+- [D] `KeyboardPanel.content` takes a `Component` built on first open; root code reaches it through `loadedContent`
+  (`$OMARCHY_PATH/shell/Ui/KeyboardPanel.qml`, "Lazy content").
+- [D] `Commons.ShellIpc` functions take string arguments (`function set(path: string)` in the shell's own plugins).
+- [D] `omarchy-notification-send [-u critical] [-g glyph] <headline> [description]` is installed.
+- [D] `parse_config` ignores keys it doesn't know and replaces an invalid value with the default plus a warning
+  (`engine.py:1038`). So a leftover `headers` key goes quiet after C1, and a saved `effect: wave` falls back to `solid`
+  with a warning. Your `shell.json` has `headers: {JRAINBOW1: case}` and `effect: solid`, so nothing of yours warns.
+- [D] Baseline: 93 Python tests and 9 Node tests pass; `omarchy plugin validate` exits 0; `omarchy agent look plugin`
+  logs one QML error (L6).
+
+## Phases
+
+Ordered by risk: fixes, then cuts (less code to move), then the structure work, then features on the new structure.
+Times are for the agent doing the work, verification included.
+
+### 1. CoolerControl robustness (about 1 h)
+
+1. H1: `work_one` catches `Exception` at the worker boundary and reports it in `cc.error`.
+   → verify: a test raises `StopIteration` and `http.client.IncompleteRead` from a job; the next job still runs.
+2. M1: Identify, Hold and Release keep the active Mode. `identify.json` and `hold.json` store the Mode uid read before
+   the write; recovery and Release send `POST /modes-active/{uid}` when that Mode still exists.
+   → verify: fake-server tests record the request order; live: Identify on fan4, then `current_active_mode` in
+   `modes.json` is unchanged.
+3. L5: while `identify.json` exists, the 60 s CoolerControl timer submits `recover` again.
+   → verify: a test where the first PUT fails and the retry succeeds.
+
+### 2. One CoolerControl loader and full-range fan colours (about 1.5 h)
+
+1. S5: one function parses `config.toml` once per mtime and returns chains, roles and role ranges. Delete
+   `load_curves`, `load_chains`, `load_roles`, `refresh_curves`.
+2. M2: every fan source maps over its own curve's range: `fans` over the intake chain, `cpu-fans` over the CPU chain,
+   `gpu-curve` over the GPU-sourced graph in the intake Mix. Delete `level()`, `floor`, `DEFAULT_FLOOR`,
+   `DEFAULT_GPU_CURVE`. An unreadable config reports `curves: missing`, which now counts as unhealthy, and the LEDs
+   hold their last colour.
+3. Update the `composer.note.duty` string, the GLOSSARY "Range" entry and the README source list.
+   → verify: a test with the Silent curves gives level 1.0 at 70 % intake duty; live, the `gpu-curve` level reads
+   1.0 when the junction temperature is at the curve's top point (by test input, not by heating the card).
+
+### 3. Cuts and the pause rule (about 1.5 h)
+
+1. C1: delete `HEADERS` routing (`route_headers`, the second render, Setup → HEADERS, the `headers` setting).
+   JRAINBOW1 keeps the case colour.
+2. C3: drop `exhaust-fans` and `max-fans` from `SOURCES`, the panel's grids and the manifest.
+3. C4: drop `breathe`, `wave`, `dual` and the 30 fps animation branch. `solid` stays; phase 9 adds `gauge`.
+4. C6, C7: drop `mediaDim`, `nightDim`, `nightBrightness`, `MEDIA_CLASSES`, the `activewindow` query (L4 goes with it)
+   and the hyprsunset check. `HyprDpms` keeps only the DPMS events; phase 11 adds the window events game mode needs.
+5. L9: paused with the screens off goes dark: `resting = not dark and (paused or saver_on)`.
+6. Docs drift: manifest enums match `SOURCES` and `EFFECTS`; README Tests uses `/usr/lib/qt6/bin/qmllint`; the README
+   settings table gains `presetPalette`, `presetPalettes`, `expanded` and loses the cut keys.
+   → verify: tests for each removed value falling back; a new test asserts the manifest enums equal the engine's
+   tuples, so they can't drift again; live, pause and turn the screens off (`hyprctl dispatch dpms off`): LEDs dark.
+
+### 4. Hold made safe, Restore made clear (about 1.5 h)
+
+1. H2: a held role shows "Held at n %" on its cards, in the bar tooltip and as a small mark on the bar glyph.
+2. Hold asks first, through the same confirm dialog as Apply.
+3. The CPU cooler can't be held below what its curve asks for now; the engine releases any hold by itself when the
+   CPU or GPU temperature reaches its alert threshold (phase 8's numbers).
+4. M3: the Restore dialog names the snapshot's date (file mtime) and counts what goes: profiles, functions, sensors,
+   Modes, including the active one.
+5. L6: `hold: {}` in the panel's fallback `cc` object.
+   → verify: tests for the floor and the auto-release; live: hold exhaust at 60 %, see the card and tooltip, release,
+   `config.toml` byte-identical; `omarchy agent look plugin` logs no error.
+
+### 5. Panel structure (about 4–5 h)
+
+1. S1–S3: a `PlainText.qml` component (plain text, family, colour, size); Night Light and media rows are gone with
+   phase 3, so S2 is mostly done; one `HsvSlider` component for the three rows.
+2. S4: the colour maths moves to `Colour.js` (`.pragma library`). A Node test feeds the same inputs to `Colour.js`
+   and to `engine.py` (one `python3 -B` call that prints JSON) and requires equal hex colours. S8 (`hue` as a plain
+   stop palette) lands here, so the panel and the LEDs draw `hue` the same way.
+3. Split `Panel.qml` into `FanCard.qml`, `CurveChart.qml`, `OverviewTab.qml`, `ComposeTab.qml`, `SetupTab.qml`,
+   `FansView.qml`, and the shared rows (`SectionHeader`, `StepRow`, `ToggleRow`, `ChoiceGrid`). `Panel.qml` keeps
+   state, IPC, the bar button and the dialogs.
+4. M4: the panel's tree moves into `content: Component { … }`; root code goes through `panel.loadedContent`.
+   → verify: Python and Node tests; qmllint over every file through the `/tmp/qs-import` shim, with a mistake planted
+   at the end of each file reported; `omarchy-restart-shell`, `qs log` clean; a capture of every tab and the Fans view
+   before and after, compared by eye.
+
+### 6. A smaller status line and longer history (about 2 h)
+
+1. L2: palettes, roles and each fan's curves are sent only when they change, in the same line, and `Service.qml` keeps
+   the last copy. The 16 KB line check in `readStatus` goes. `history` leaves the status line.
+2. S10: the engine sends its lists once per start (sources, effects, built-in palettes, resting looks, the palette
+   limit); the panel's copies go.
+3. History: `Service.qml` keeps CPU and GPU temperatures in three rings of 60 points: 1 min (1 s), 10 min (10 s
+   averages), 1 h (1 min averages), each point with its min and max. The TEMPERATURE sparkline gets a 1m · 10m · 1h
+   choice and shows the window's min and max. Memory only, as now.
+   → verify: status line size before and after (`wc -c` on one line); a Node test for the ring maths; live capture.
+
+### 7. Fan control in the Fans view (about 1.5 h)
+
+1. FAN PRESETS, FAN TUNING, HOLD A SPEED and COOLERCONTROL (token) move from Setup to the Fans view, under the cards.
+   Setup keeps lighting only: sources, GPU palette, effect, resting looks.
+2. The `?` sheet and README key list follow.
+   → verify: every control still sends the same command (unchanged engine tests); live capture of both views.
+
+### 8. Alerts (about 2 h)
+
+1. The engine reports `alert`: the stalled fans (existing 3 s rule), CPU at 95 °C or more for 10 s, GPU junction at
+   its hwmon `temp2_crit` (110 °C here) or more. Thresholds are constants; the GPU one comes from the card.
+2. While an alert is on, both LEDs flash red at 1 Hz, over palette, pause, screensaver, dark and Lights off. When it
+   clears, the LEDs go back to what they were doing.
+3. `Service.qml` sends one `omarchy-notification-send -u critical` per alert that starts, naming the fan or the
+   temperature, and one low-urgency notification when it clears.
+   → verify: tests feed stalled and hot sensor readings; live: a test-only stdin command (`{"cmd":"alert_test"}`,
+   kept for checking by eye) flashes the LEDs for 5 s and sends the notification.
+
+### 9. Gauge effect (about 1 h)
+
+1. New effect `gauge`: LEDs 1–8 of each fan ring light up to the level in the level's colour, the last one partly
+   (smooth fill), the rest of 1–8 off. LEDs 9–12 (only fans 1–3 have them) stay in the level colour. Slot math in
+   the existing JRAINBOW1 range (slots 2–41).
+   → verify: tests on the slot array at levels 0, 0.5 and 1; by eye on the fans, with a sweep.
+
+### 10. Lighting scenes (about 2 h)
+
+1. A scene saves case source, GPU source, case palette, GPU palette, effect and brightness under a name, in the
+   `scenes` setting (at most 8).
+2. A SCENES row on Overview: one chip per scene (the matching one highlighted), Save current, and delete.
+3. IPC: `scene <name>` and `nextScene`.
+   → verify: tests for the setting's parsing; `omarchy-shell caio.thermal-rgb scene <name>` changes the LEDs.
+
+### 11. Game mode (about 2.5 h)
+
+1. A Game mode setting in the Fans view names a CoolerControl Mode (from `modes.json`), or none.
+2. `HyprDpms` also listens to `openwindow>>` and `closewindow>>`, and asks `j/clients` once per event whether any
+   window carries the `game` tag.
+3. A game opens: the engine saves the active Mode's uid to `game.json` and activates the chosen Mode. The last game
+   closes: after 30 s it activates the saved Mode again and deletes `game.json`. An engine start with `game.json` and
+   no game window does the same, so a crash can't leave the fans on the game Mode.
+4. A Mode change the user makes during a game wins: the engine doesn't switch back.
+   → verify: tests with fake Hyprland events and a fake CoolerControl; live: open a window, tag it with
+   `hyprctl dispatch tagwindow +game`, check the Mode switches, close it, check it returns after 30 s.
+
+## Checks for every phase
+
+- `python3 -B -I -m unittest discover -s tests` and `node tests/js/curve.test.js` (and the new Node tests).
+- `omarchy plugin validate "$PWD"`; `/usr/lib/qt6/bin/qmllint -I /tmp/qs-import` on every QML file.
+- `omarchy-restart-shell`, `qs log` free of Thermal RGB errors, `omarchy agent look plugin "$PWD"` with no error.
+- README, NOTES, GLOSSARY and `i18n/en.json` updated in the same commit.
+- After any live CoolerControl write: `config.toml` and `modes.json` compared with copies taken before.
