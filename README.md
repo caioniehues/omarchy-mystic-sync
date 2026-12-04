@@ -87,6 +87,13 @@ Hyprland .socket2.sock, /proc ────────┘
                  Service.qml ◄──── settings ──── Panel.qml
 ```
 
+`Panel.qml` keeps the panel's state, the IPC, the bar button and the dialogs. Each tab
+and the wide fan view is its own file (`OverviewTab`, `ComposeTab`, `SetupTab`,
+`FansView` with a `FanCard` and its `CurveChart` per fan), built the first time the
+panel opens; the rows they share are `SectionHeader`, `StepRow`, `ToggleRow`,
+`ChoiceGrid` and `PlainText`. `Colour.js` and `Curve.js` hold the colour and curve
+maths, tested under Node.
+
 The plugin's service runs `engine.py` as a child process and restarts it if it
 dies. On its first start after boot the engine USB-resets the board (it does not
 always take the per-LED mode otherwise), so the LEDs blink once per boot.
@@ -206,7 +213,7 @@ python3 -B -I -m unittest discover -s tests   # -B: a new __pycache__ in the plu
 omarchy plugin validate "$PWD"
 # qmllint finds qs.Commons/qs.Ui only under a qs/ directory, which Omarchy's shell/ is not:
 mkdir -p /tmp/qs-import && ln -sfn "$OMARCHY_PATH/shell" /tmp/qs-import/qs
-/usr/lib/qt6/bin/qmllint -I /tmp/qs-import Panel.qml Service.qml   # qmllint is not on PATH
+/usr/lib/qt6/bin/qmllint -I /tmp/qs-import *.qml   # qmllint is not on PATH
 node tests/js/curve.test.js                   # Curve.js, the curve-editing rules
 node tests/js/colour.test.js                  # Colour.js, the panel's previews, against engine.py
 ```
@@ -218,7 +225,9 @@ and its own plugins get the same warnings.
 qmllint stops checking a file, without a message, at the first function nested in a
 handler (an `onPaint` with a helper `function`, or a `forEach(function …)`), and passes
 everything after it. Keep loops and helpers at component level, and check that a
-mistake planted at the end of the file is reported.
+mistake planted at the end of each file is reported. It doesn't report a required
+property left unset on a Repeater's delegate either (`FanCard { widget: … }`): open
+every tab and the wide view and read `qs log` too.
 
 CI (`.github/workflows/tests.yml`) runs the unit tests and both Node tests.
 

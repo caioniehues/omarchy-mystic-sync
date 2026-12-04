@@ -108,7 +108,7 @@ Times are for the agent doing the work, verification included.
    → verify: tests for the floor and the auto-release; live: hold exhaust at 60 %, see the card and tooltip, release,
    `config.toml` byte-identical; `omarchy agent look plugin` logs no error.
 
-### 5. Panel structure (about 4–5 h)
+### 5. Panel structure (about 4–5 h) — done
 
 1. S1–S3: a `PlainText.qml` component (plain text, family, colour, size); Night Light and media rows are gone with
    phase 3, so S2 is mostly done; one `HsvSlider` component for the three rows.
@@ -122,6 +122,8 @@ Times are for the agent doing the work, verification included.
    → verify: Python and Node tests; qmllint over every file through the `/tmp/qs-import` shim, with a mistake planted
    at the end of each file reported; `omarchy-restart-shell`, `qs log` clean; a capture of every tab and the Fans view
    before and after, compared by eye.
+   Built: `HsvSlider` stays inside `ComposeTab.qml`, its one user. The tabs reach the widget through a required
+   `widget` property (`widget.tr` for the strings); root code reaches the tree through `ui` (`panel.loadedContent`).
 
 ### 6. A smaller status line and longer history (about 2 h)
 
