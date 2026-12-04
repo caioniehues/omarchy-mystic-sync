@@ -28,6 +28,24 @@ CAPTURED_RESTING = bytes.fromhex(
     "2800000000001a0000002a000000000000")
 
 
+def cc_config(cpu_part, gpu_part):
+    """A CoolerControl config.toml shaped like the real one: CPU fan and pump on one curve, intake on the max of a CPU
+    and a GPU part, the three exhaust fans on the intake minus 15 %."""
+    def graph(uid, points, device, sensor):
+        return (f'[[profiles]]\nuid = "{uid}"\nname = "{uid.title()}"\np_type = "Graph"\nspeed_profile = {points}\n'
+                f'temp_source = {{ temp_name = "{sensor}", device_uid = "{device}" }}\n')
+    headers = {"fan1": "cooler", "fan2": "cooler", "fan3": "intake", "fan4": "exhaust", "fan5": "exhaust", "fan6": "exhaust"}
+    return ('[devices]\nboard = "nct6687"\ngpu = "amdgpu"\ncpu = "Test CPU"\n[device-settings.board]\n'
+            + "".join(f'{fan} = {{ profile_uid = "{uid}" }}\n' for fan, uid in headers.items())
+            + '[device-settings.gpu]\nfan1 = { profile_uid = "0" }\n'
+            + graph("cooler", [[30.0, 40], [65.0, 100]], "cpu", "temp1")
+            + graph("case_cpu", cpu_part, "cpu", "temp1") + graph("case_gpu", gpu_part, "gpu", "temp2")
+            + '[[profiles]]\nuid = "intake"\nname = "Intake"\np_type = "Mix"\n'
+              'member_profile_uids = ["case_cpu", "case_gpu"]\nmix_function_type = "Max"\n'
+            + '[[profiles]]\nuid = "exhaust"\nname = "Exhaust"\np_type = "Overlay"\n'
+              'member_profile_uids = ["intake"]\noffset_profile = [[50, -15]]\n')
+
+
 def put(root, rel, text):
     path = os.path.join(root, rel)
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -96,9 +114,23 @@ class Config(unittest.TestCase):
         return f.name
 
     def test_floor_and_gpu_curve_come_from_the_case_parts(self):
-        path = self.write('[[profiles]]\nuid = "p_case_cpu"\nspeed_profile = [[0.0, 35], [90.0, 100]]\n'
-                          '[[profiles]]\nuid = "p_case_gpu"\nspeed_profile = [[0.0, 30], [100.0, 100]]\n')
+        path = self.write(cc_config([[0.0, 35], [90.0, 100]], [[0.0, 30], [100.0, 100]]))
         self.assertEqual(engine.load_curves(path), (30.0, [(0.0, 30.0), (100.0, 100.0)]))
+
+    def test_curves_no_header_uses_are_ignored(self):  # the p_case_* profiles stayed behind when the fans moved on
+        path = self.write(cc_config([[0.0, 40], [72.0, 100]], [[40.0, 40], [72.0, 100]])
+                          + '[[profiles]]\nuid = "p_case_gpu"\np_type = "Graph"\nspeed_profile = [[0.0, 30], [100.0, 100]]\n')
+        self.assertEqual(engine.load_curves(path), (40.0, [(40.0, 40.0), (72.0, 100.0)]))
+
+    def test_chains_follow_each_header_to_its_curves(self):
+        with open(self.write(cc_config([[30.0, 40], [65.0, 100]], [[40.0, 40], [72.0, 100]])), "rb") as f:
+            chains = engine.resolve_chains(engine.tomllib.load(f), "Test CPU")
+        self.assertEqual(chains["fan1"], {"profile": "Cooler", "uid": "cooler", "shared_with": ["fan2"], "offset": None,
+                                          "graphs": [{"source": "cpu", "points": [(30.0, 40.0), (65.0, 100.0)]}]})
+        self.assertEqual([g["source"] for g in chains["fan3"]["graphs"]], ["cpu", "gpu"])
+        self.assertEqual((chains["fan4"]["offset"], chains["fan4"]["shared_with"], chains["fan4"]["graphs"]),
+                         ([(50.0, -15.0)], ["fan5", "fan6"], chains["fan3"]["graphs"]))
+        self.assertNotIn("fan7", chains)
 
     def test_bad_or_missing_config_gives_none(self):
         self.assertIsNone(engine.load_curves("/nonexistent/config.toml"))
@@ -348,8 +380,7 @@ class ConfigCommand(unittest.TestCase):
                          ("hue", "", "rainbow-wave", "rainbow", 4))
 
     def test_refresh_curves_loads_on_first_call_and_caches_by_mtime(self):
-        path = Config().write('[[profiles]]\nuid = "p_case_cpu"\nspeed_profile = [[0.0, 25], [90.0, 100]]\n'
-                              '[[profiles]]\nuid = "p_case_gpu"\nspeed_profile = [[0.0, 25], [100.0, 100]]\n')
+        path = Config().write(cc_config([[0.0, 25], [90.0, 100]], [[0.0, 25], [100.0, 100]]))
         self.addCleanup(lambda: os.path.exists(path) and os.unlink(path))
         mtime, floor, curve, ok = engine.refresh_curves(object(), engine.DEFAULT_FLOOR, engine.DEFAULT_GPU_CURVE, False, path)
         self.assertTrue(ok)

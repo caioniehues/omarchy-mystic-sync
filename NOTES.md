@@ -103,8 +103,10 @@ Machine: MSI B650 GAMING PLUS WIFI (MS-7E26), Ryzen 5 7600X, Sapphire RX 7800 XT
 - **1-step changes are invisible.** A slow temperature drift changed the colour by 1/255 per frame, 32 times out
   of 277 back and forth. The board only gets a change of 2 or more (`MIN_STEP`); `REFRESH` sends the exact frame.
 - **The GPU chip keeps its colour** when writes stop; only changed R/G/B registers and hardware brightness (`0x3E`, 6–100) are written. Mystic Light uses perceptual `γ = 2.2` software brightness scaling (`gamma_scale`).
-- **Colour follows CoolerControl's duty**, so it is as fast-up/slow-down as the fans. All-core `stress-ng` tops out at
-  about 74 % intake duty (yellow-green); red needs the curve's 100 % point (Tctl 93 °C or GPU junction 100 °C).
+- **Colour follows CoolerControl's duty**, so it is as fast-up/slow-down as the fans. The floor and the `gpu-curve` source
+  come from the curves that drive the intake header (fan3), found through its profile chain (`resolve_chains`); since
+  the Performance set (2026-12-04) red needs Tctl or GPU junction at 72 °C. The stress run below used the old
+  `p_case_*` curves, when all-core `stress-ng` topped out at about 74 % intake duty (yellow-green).
   Stress run, Tctl °C / intake duty / colour: idle 49 / 30 % / `#0000ff`; plateau 87.6 / 74 % / `#c3ff00`;
   cooling 59 / 46 % / `#00e8ff`.
 - **Tint:** no correction is worth having. Blue is purple on the second fan model (splitter limit); the GPU bar is

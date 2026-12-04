@@ -206,17 +206,47 @@ def stalled(fans, counts, floor):
     return [label for label, n in counts.items() if n >= STALL_TICKS]
 
 
+def resolve_chains(config, cpu_model=None):
+    """What drives each nct6687 header in a parsed CoolerControl config: {"fan1": chain, ...}. A chain is the header's
+    profile name and uid, the headers sharing it, its overlay offset ((duty, offset) points) and the graphs under it,
+    each with its source: "cpu" (Tctl on the device named cpu_model), "gpu" (amdgpu junction) or None."""
+    names = config.get("devices", {})
+    profiles = {p.get("uid"): p for p in config.get("profiles", [])}
+    board = next((uid for uid, name in names.items() if name == "nct6687"), None)
+    assigned = {fan: s.get("profile_uid") for fan, s in config.get("device-settings", {}).get(board, {}).items()}
+
+    def graphs(uid, depth=0):
+        p = profiles.get(uid, {})
+        if p.get("p_type") == "Graph":
+            src = p.get("temp_source", {})
+            sensor = (names.get(src.get("device_uid")), src.get("temp_name"))
+            source = "gpu" if sensor == ("amdgpu", "temp2") else "cpu" if sensor == (cpu_model, "temp1") else None
+            return [{"source": source, "points": [(float(t), float(d)) for t, d in p["speed_profile"]]}]
+        if p.get("p_type") in ("Mix", "Overlay") and depth < 4:   # a member may itself be a Mix or an Overlay
+            return [g for m in p.get("member_profile_uids", []) for g in graphs(m, depth + 1)]
+        return []
+
+    chains = {}
+    for fan, uid in assigned.items():
+        p = profiles.get(uid, {})
+        offset = p.get("offset_profile") if p.get("p_type") == "Overlay" else None
+        chains[fan] = {"profile": p.get("name", ""), "uid": uid,
+                       "shared_with": [f for f, u in assigned.items() if u == uid and f != fan],
+                       "offset": None if offset is None else [(float(d), float(o)) for d, o in offset],
+                       "graphs": graphs(uid)}
+    return chains
+
+
 def load_curves(path=COOLERCONTROL_CONFIG):
-    """(floor, GPU curve) from CoolerControl's config, or None."""
+    """(floor, GPU curve) from the curves that drive the intake header (fan3) in CoolerControl's config, or None."""
     try:
         with open(path, "rb") as f:
-            profiles = {p.get("uid"): p for p in tomllib.load(f).get("profiles", [])}
-        gpu = [(float(t), float(d)) for t, d in profiles["p_case_gpu"]["speed_profile"]]
-        floor = float(min(d for uid in ("p_case_cpu", "p_case_gpu")
-                          for _, d in profiles[uid]["speed_profile"]))
+            chain = resolve_chains(tomllib.load(f))["fan3"]
+        gpu = next(g["points"] for g in chain["graphs"] if g["source"] == "gpu")
+        floor = min(d for g in chain["graphs"] for _, d in g["points"])
         if len(gpu) < 2 or not 0 <= floor < 100:
             return None
-    except (OSError, tomllib.TOMLDecodeError, KeyError, TypeError, ValueError):
+    except (OSError, tomllib.TOMLDecodeError, KeyError, TypeError, ValueError, AttributeError, StopIteration):
         return None
     return floor, gpu
 
