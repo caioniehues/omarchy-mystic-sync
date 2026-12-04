@@ -32,8 +32,11 @@ Item {
   // fan by, by label; lists: what the panel offers, sent once per start (engine.py LISTS).
   property var roles: ({})
   property var curves: ({})
-  property var lists: ({ sources: [], effects: [], palettes: [], board_rests: [], gpu_rests: [], max_palettes: 0 })
+  property var lists: ({ sources: [], effects: [], palettes: [], board_rests: [], gpu_rests: [], max_palettes: 0,
+                         max_scenes: 0 })
   property var palettes: ({})
+  // The saved lighting scenes, as the engine took them (engine.py SCENE_KEYS): {name: {caseSource, ...}}.
+  property var scenes: ({})
   function ccSend(msg) { if (engine.running) engine.write(JSON.stringify(msg) + "\n") }
   // Each fan's rpm over the last minute, by label, for the wide view's cards.
   property var rpmHistory: ({})
@@ -180,6 +183,7 @@ Item {
       if (next.roles !== undefined) roles = next.roles
       if (next.curves !== undefined) curves = next.curves
       if (next.lists !== undefined) lists = next.lists
+      if (next.scenes !== undefined) scenes = next.scenes
       history = History.add(history, next.cpu === undefined ? null : next.cpu, next.gpu === undefined ? null : next.gpu)
       status = next
       const h = {}

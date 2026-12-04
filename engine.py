@@ -113,13 +113,16 @@ DEFAULT_CONFIG = {
     "lightsOff": False,
     "palettes": {},
     "ranges": {k: list(v) for k, v in RANGES.items()},
+    "scenes": {},
     "restBoard": "rainbow-wave",
     "restGpu": "rainbow",
 }
 MAX_PALETTES = 12     # custom ones: the panel's picker shows them all
+MAX_SCENES = 8
+SCENE_KEYS = ("caseSource", "gpuSource", "palette", "gpuPalette", "effect", "brightness")   # what a scene saves
 # What the panel offers, sent once per start so it keeps no copies (engine.py is the one list).
 LISTS = {"sources": SOURCES, "effects": EFFECTS, "palettes": BUILTIN_NAMES, "board_rests": tuple(BOARD_RESTS),
-         "gpu_rests": tuple(GPU_RESTS), "max_palettes": MAX_PALETTES}
+         "gpu_rests": tuple(GPU_RESTS), "max_palettes": MAX_PALETTES, "max_scenes": MAX_SCENES}
 PREVIEW_TTL = 3.0     # Service.qml refreshes a preview every second; a stale one is dropped
 SWEEP_DURATION = 4.0  # seconds for a 0 -> 1 -> 0 composer sweep test
 
@@ -1081,7 +1084,7 @@ def _parse_stops(st):
 
 def parse_config(msg):
     """(config, errors) from the widget's settings; anything invalid falls back to DEFAULT_CONFIG."""
-    cfg, errors = dict(DEFAULT_CONFIG, palettes={}, ranges=dict(DEFAULT_CONFIG["ranges"])), []
+    cfg, errors = dict(DEFAULT_CONFIG, palettes={}, ranges=dict(DEFAULT_CONFIG["ranges"]), scenes={}), []
     pals = msg.get("palettes", {})
     if not isinstance(pals, dict):
         errors.append("palettes must be a map")
@@ -1113,6 +1116,20 @@ def parse_config(msg):
             cfg["gpuPalette"] = gp
         else:
             errors.append("unknown gpuPalette")
+    scenes = msg.get("scenes", {})
+    if not isinstance(scenes, dict):
+        errors.append("scenes must be a map")
+        scenes = {}
+    elif len(scenes) > MAX_SCENES:
+        errors.append(f"at most {MAX_SCENES} scenes allowed")
+    for name, raw in list(scenes.items())[:MAX_SCENES]:   # every key of SCENE_KEYS, each valid as the setting is
+        if (isinstance(name, str) and re.fullmatch(r"[a-z0-9-]{1,24}", name) and isinstance(raw, dict)
+                and sorted(raw) == sorted(SCENE_KEYS) and raw["caseSource"] in SOURCES and raw["gpuSource"] in SOURCES
+                and raw["palette"] in known and (raw["gpuPalette"] == "" or raw["gpuPalette"] in known)
+                and raw["effect"] in EFFECTS and type(raw["brightness"]) in (int, float) and 0 <= raw["brightness"] <= 100):
+            cfg["scenes"][name] = {key: raw[key] for key in SCENE_KEYS}
+        else:
+            errors.append(f"scene {str(name)[:24]!r} ignored")
     if "effect" in msg:
         if msg["effect"] in EFFECTS:
             cfg["effect"] = msg["effect"]
@@ -1796,8 +1813,8 @@ def run(board, gpu_led):
                                  "gpu_led": gpu_led.state,
                                  "curves": "ok" if chains else "missing"},
                       # Only when they change; Service.qml keeps the last of each. lists goes once per start.
-                      **only_changed({"lists": LISTS, "palettes": palettes_status, "roles": roles, "curves": curves},
-                                     sent)}
+                      **only_changed({"lists": LISTS, "palettes": palettes_status, "roles": roles, "curves": curves,
+                                      "scenes": cfg["scenes"]}, sent)}
             try:
                 print(json.dumps(status, separators=(",", ":")), flush=True)
             except BrokenPipeError:

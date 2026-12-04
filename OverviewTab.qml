@@ -19,6 +19,7 @@ Column {
   property string historyWindow: "1m"
   readonly property var points: widget.service ? widget.service.history[historyWindow] : []
   onHistoryWindowChanged: sparkline.requestPaint()
+  property string sceneError: ""
   spacing: Style.space(8)
 
   SectionHeader {
@@ -240,6 +241,75 @@ Column {
         }
       }
     }
+  }
+
+  PanelSeparator { foreground: tab.widget.popupText }
+
+  // Scenes: a chip per saved scene (the one that is on, outlined); the field names the scene to save or delete.
+  SectionHeader {
+    icon: "󱉓"
+    text: tab.strings.t("section.scenes")
+    value: tab.strings.t("scenes.count").arg(Commons.I18n.formatNumber(tab.widget.sceneNames.length))
+      .arg(Commons.I18n.formatNumber(tab.widget.lists.max_scenes))
+  }
+  Flow {
+    visible: tab.widget.sceneNames.length > 0
+    width: parent.width
+    spacing: Style.space(4)
+    Repeater {
+      model: tab.widget.sceneNames
+      Button {
+        required property string modelData
+        text: modelData
+        bordered: true
+        foreground: tab.widget.popupText
+        selected: tab.widget.sceneIsOn(modelData)
+        onClicked: { tab.widget.applyScene(modelData); sceneField.text = modelData; tab.sceneError = "" }
+      }
+    }
+  }
+  Row {
+    width: parent.width
+    spacing: Style.space(6)
+    TextField {
+      id: sceneField
+      width: parent.width - sceneSave.width - (sceneDelete.visible ? sceneDelete.width + parent.spacing : 0) - parent.spacing
+      placeholderText: tab.strings.t("scenes.name")
+      foreground: tab.widget.popupText
+      font.family: Style.font.family
+      font.pixelSize: Style.font.bodySmall
+      onTextEdited: tab.sceneError = ""
+      onAccepted: sceneSave.clicked()
+    }
+    Button {
+      id: sceneSave
+      anchors.verticalCenter: parent.verticalCenter
+      text: tab.strings.t("scenes.save")
+      iconText: "󰆓"
+      bordered: true
+      foreground: tab.widget.popupText
+      enabled: sceneField.text.trim() !== ""
+      onClicked: {
+        tab.sceneError = tab.widget.saveScene(sceneField.text.trim())
+        if (tab.sceneError === "") tab.widget.refocus()
+      }
+    }
+    Button {
+      id: sceneDelete
+      anchors.verticalCenter: parent.verticalCenter
+      visible: tab.widget.scenes[sceneField.text.trim()] !== undefined
+      text: tab.strings.t("scenes.delete")
+      iconText: "󰆴"
+      foreground: tab.widget.popupText
+      onClicked: { tab.widget.deleteScene(sceneField.text.trim()); sceneField.text = ""; tab.widget.refocus() }
+    }
+  }
+  PlainText {
+    visible: text !== ""
+    width: parent.width
+    wrapMode: Text.WordWrap
+    color: tab.widget.alertColor
+    text: tab.sceneError
   }
 
   PanelSeparator { foreground: tab.widget.popupText }

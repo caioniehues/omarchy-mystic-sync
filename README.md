@@ -60,6 +60,10 @@ I²C) from one stdlib-only Python script; no OpenRGB server.
   bar shows a pin (󰐃) and names the hold in its tooltip. Restore undoes all of it:
   profiles, functions, sensors, assignments and Modes; its dialog says when the snapshot
   was taken and how many of each it deletes, and whether the active Mode is one of them.
+- Scenes: SCENES on Overview saves the case and GPU sources, both palettes, the effect
+  and the brightness under a name (up to 8); a chip per scene applies it, outlined while
+  it is the lighting now. `omarchy-shell caio.thermal-rgb scene <name>` and `nextScene`
+  do the same from a keybind.
 - Alerts: a fan stopped while driven (0 rpm for 3 s), the CPU at 95 °C or more for
   10 s, or the GPU junction at its critical temperature (hwmon `temp2_crit`, 110 °C on
   this card) flash both LEDs red at 1 Hz, over the palette, pause, the screensaver,
@@ -149,7 +153,8 @@ mystic-sync units) at the same time: they would fight over the colours.
   `r` restores, Esc drops the point.
 - IPC, for keybinds and scripts (`omarchy-shell caio.thermal-rgb <method>`):
   `open`, `close`, `toggle`, `pause`, `resume`, `togglePause`, `lightsOff`
-  (toggles), and `status` (JSON: temperatures, loads, LED colours, health, fans).
+  (toggles), `scene <name>`, `nextScene` (the one after the scene that is on), and `status` (JSON: temperatures,
+  loads, LED colours, health, fans).
   For example, in `~/.config/hypr/bindings.lua` (pick a free chord; `omarchy menu keybindings --print` lists the taken ones):
   `o.bind("SUPER + CTRL + L", "Pause Thermal RGB", "omarchy-shell caio.thermal-rgb togglePause")`
 
@@ -183,11 +188,12 @@ In the widget's settings (stored in `shell.json` with the bar entry):
 | `restGpu` | the GPU LED then: `rainbow`, `runway`, `color-cycle`, `off` | `rainbow` |
 | `palettes` | custom palettes from the composer: name → `{"space": "oklch"\|"hsv"\|"rgb", "stops": [...]}` | `{}` |
 | `ranges` | low/high per reading, from the composer's Low/High fields: `cpu-temp`, `gpu-temp` (0–125 °C), `cpu-load`, `gpu-load` (0–100 %) | 40–90, 40–100, 0–100, 0–100 |
+| `scenes` | saved lighting: `{name: {caseSource, gpuSource, palette, gpuPalette, effect, brightness}}`, up to 8, names of up to 24 lowercase letters, digits and `-` (Overview → SCENES) | `{}` |
 | `presetPalette` | each Thermal RGB Mode remembers the case palette (fan view → FAN PRESETS, "Palette per preset") | `false` |
 | `presetPalettes` | the palette each Mode remembers: Mode name → palette name | `{}` |
 | `expanded` | the panel opens on the wide fan view (`e`) | `false` |
 
-`palettes`, `ranges`, `presetPalette`, `presetPalettes` and `expanded` are set from the panel, not the settings form.
+`palettes`, `ranges`, `scenes`, `presetPalette`, `presetPalettes` and `expanded` are set from the panel, not the settings form.
 Keys this plugin no longer reads (`headers`, `nightDim`, `nightBrightness`, `mediaDim`) are ignored.
 Terms are defined in [GLOSSARY.md](GLOSSARY.md).
 Invalid settings fall back to the defaults and show as a warning in the popup.

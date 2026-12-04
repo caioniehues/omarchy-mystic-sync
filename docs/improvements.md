@@ -173,13 +173,16 @@ Times are for the agent doing the work, verification included.
    every LED. Checked on the wire: slots 2–9 fill and empty with the sweep, 10–13 stay in the colour. Not yet checked
    by eye on the fans.
 
-### 10. Lighting scenes (about 2 h)
+### 10. Lighting scenes (about 2 h) — done
 
 1. A scene saves case source, GPU source, case palette, GPU palette, effect and brightness under a name, in the
    `scenes` setting (at most 8).
 2. A SCENES row on Overview: one chip per scene (the matching one highlighted), Save current, and delete.
 3. IPC: `scene <name>` and `nextScene`.
    → verify: tests for the setting's parsing; `omarchy-shell caio.thermal-rgb scene <name>` changes the LEDs.
+   Built: the field under the chips names the scene to save (over one of that name) or delete; a chip fills it in.
+   Checked on the wire: `scene cool` then `scene work` moved slot 2 from the thermal teal to ice-fire's violet and
+   back. The panel's frame is 830 px now, so Overview with a row of scenes fits without scrolling.
 
 ### 11. Game mode (about 2.5 h)
 

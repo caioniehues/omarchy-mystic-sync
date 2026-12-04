@@ -25,7 +25,8 @@
       "brightness": 100,
       "lightsOff": false,
       "restBoard": "rainbow-wave",
-      "restGpu": "rainbow"
+      "restGpu": "rainbow",
+      "scenes": {}
     },
     "schema": [
       { "key": "enabled", "type": "boolean", "label": "Enabled", "defaultValue": true, "description": "Off pauses Thermal RGB: the board and the GPU run their own effects, set by Fans while paused and GPU LED while paused. With the screens off or Lights off they stay dark instead." },

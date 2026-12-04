@@ -10,7 +10,8 @@ import "Curve.js" as Curve
 
 // Thermal RGB: the bar icon shows the hottest temperature in the live case colour; the panel shows the readings and
 // owns the settings. The engine runs in Service.qml.
-// IPC: omarchy-shell caio.thermal-rgb open|close|show|hide|toggle|pause|resume|togglePause|lightsOff|status
+// IPC: omarchy-shell caio.thermal-rgb open|close|show|hide|toggle|pause|resume|togglePause|lightsOff|status|
+// scene <name>|nextScene
 Panel {
   id: root
   moduleName: "caio.thermal-rgb"
@@ -81,7 +82,7 @@ Panel {
   readonly property var paletteNames: Object.keys(palettes)
   // The engine's lists (engine.py LISTS), empty until it first reports.
   readonly property var lists: service ? service.lists
-    : ({ sources: [], effects: [], palettes: [], board_rests: [], gpu_rests: [], max_palettes: 0 })
+    : ({ sources: [], effects: [], palettes: [], board_rests: [], gpu_rests: [], max_palettes: 0, max_scenes: 0 })
   readonly property var builtinPalettes: lists.palettes
   readonly property var sourceList: lists.sources
   readonly property var effectList: lists.effects
@@ -90,6 +91,44 @@ Panel {
   // Colours that look the same on both fan models (README, "Mixed fan models").
   readonly property var matchedColors: ["#ff0000", "#00ff00", "#0000ff", "#5a00ff", "#b400ff", "#ff00ff"]
   readonly property int maxCustomPalettes: lists.max_palettes
+
+  // Lighting scenes: the six settings of engine.py SCENE_KEYS under a name, in the scenes setting.
+  readonly property var scenes: service ? service.scenes : ({})
+  readonly property var sceneNames: Object.keys(scenes)
+  // The lighting now, as the engine runs it, in a scene's shape.
+  readonly property var lightingNow: service ? { caseSource: service.caseSource, gpuSource: service.gpuSource,
+    palette: service.casePalette, gpuPalette: service.gpuPalette, effect: service.effect, brightness: service.brightness } : null
+  function sceneIsOn(name) {
+    const sc = scenes[name]
+    return !!sc && !!lightingNow && Object.keys(sc).every(k => sc[k] === lightingNow[k])
+  }
+  function applyScene(name) {
+    if (!scenes[name]) return false
+    saveSettings(scenes[name])
+    return true
+  }
+  function nextScene() {   // the one after the scene that is on, or the first
+    if (sceneNames.length === 0) return ""
+    const on = sceneNames.findIndex(n => sceneIsOn(n))
+    const name = sceneNames[(on + 1) % sceneNames.length]
+    applyScene(name)
+    return name
+  }
+  // Saves the lighting now as name, over a scene of that name: "" when saved, else why not.
+  function saveScene(name) {
+    if (!/^[a-z0-9-]{1,24}$/.test(name)) return strings.t("scenes.bad_name")
+    const all = Object.assign({}, settings.scenes || {})
+    if (all[name] === undefined && Object.keys(all).length >= lists.max_scenes)
+      return strings.t("scenes.too_many").arg(lists.max_scenes)
+    all[name] = lightingNow
+    saveSettings({ scenes: all })
+    return ""
+  }
+  function deleteScene(name) {
+    const all = Object.assign({}, settings.scenes || {})
+    delete all[name]
+    saveSettings({ scenes: Object.keys(all).length > 0 ? all : undefined })
+  }
 
   // The wide view: one card per fan instead of the tabs, remembered across restarts (the cooler-control fork's Expand).
   readonly property bool expanded: setting("expanded", false) === true
@@ -576,6 +615,8 @@ Panel {
     function resume(): string { root.saveSettings({ enabled: true }); return "ok" }
     function togglePause(): string { root.saveSettings({ enabled: !root.setting("enabled", true) }); return "ok" }
     function lightsOff(): string { root.saveSettings({ lightsOff: !root.setting("lightsOff", false) }); return "ok" }
+    function scene(name: string): string { return root.applyScene(name) ? "ok" : "no scene " + name }
+    function nextScene(): string { return root.nextScene() || "no scenes" }
     function status(): string {
       const s = root.service ? root.service.status : {}
       return JSON.stringify({ enabled: s.enabled, cpu: s.cpu, gpu: s.gpu, cpu_load: s.cpu_load, gpu_load: s.gpu_load,
@@ -641,7 +682,7 @@ Panel {
     contentWidth: panel.fittedContentWidth(Style.space(root.expanded ? 760 : 360))
     // One frame for every tab, tall enough for all of Overview, so switching tabs doesn't resize the card;
     // Compose and Setup scroll under the tabs.
-    contentHeight: panel.cappedContentHeight(Style.space(710))
+    contentHeight: panel.cappedContentHeight(Style.space(830))
 
     // Built the first time the panel opens; root code reaches it through ui.
     content: PanelKeyCatcher {

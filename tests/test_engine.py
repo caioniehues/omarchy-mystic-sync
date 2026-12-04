@@ -347,6 +347,29 @@ class Manifest(unittest.TestCase):
         self.assertEqual(bar["defaults"], plain)
 
 
+class Scenes(unittest.TestCase):
+    night = {"caseSource": "cpu-temp", "gpuSource": "off", "palette": "dusk", "gpuPalette": "", "effect": "gauge",
+             "brightness": 40}
+
+    def test_a_scene_keeps_the_six_lighting_settings(self):
+        cfg, errors = engine.parse_config({"palettes": {"dusk": [[0, "#0000ff"], [1, "#ff0000"]]},
+                                           "scenes": {"night": self.night}})
+        self.assertEqual((cfg["scenes"], errors), ({"night": self.night}, []))
+        self.assertEqual(engine.parse_config({})[0]["scenes"], {})
+
+    def test_a_scene_with_a_bad_name_value_or_key_is_ignored(self):
+        bad = {"Night": self.night, "x": dict(self.night, palette="nope"), "y": dict(self.night, brightness=True),
+               "z": {k: v for k, v in self.night.items() if k != "effect"}, "w": dict(self.night, enabled=False)}
+        cfg, errors = engine.parse_config({"palettes": {"dusk": [[0, "#0000ff"], [1, "#ff0000"]]}, "scenes": bad})
+        self.assertEqual(cfg["scenes"], {})
+        self.assertEqual(len(errors), 5)
+        self.assertEqual(engine.parse_config({"scenes": []})[1], ["scenes must be a map"])
+
+    def test_at_most_eight_scenes(self):
+        scenes = {f"s{i}": dict(self.night, palette="hue") for i in range(engine.MAX_SCENES + 1)}
+        cfg, errors = engine.parse_config({"scenes": scenes})
+        self.assertEqual((len(cfg["scenes"]), errors), (engine.MAX_SCENES, ["at most 8 scenes allowed"]))
+
 class Palettes(unittest.TestCase):
     def test_stops_blend_and_clamp(self):
         stops = engine.PALETTES["ice-fire"]
