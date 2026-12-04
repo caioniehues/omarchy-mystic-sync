@@ -856,8 +856,12 @@ class CoolerControlClient(unittest.TestCase):
                                            os.path.join(self.dir, "state"), start=False)
 
     def run_jobs(self):
+        """Runs the queued jobs. A job error that a later job hides fails the test; the last job's stays in the state."""
+        errors = []
         while not self.client.jobs.empty():
             self.client.work_one()
+            errors.append(self.client.state["error"])
+        self.assertEqual([e for e in errors[:-1] if e], [], "a job failed, and a later job hid its error")
         return self.client.state
 
     def test_token_is_saved_private_then_checked(self):
