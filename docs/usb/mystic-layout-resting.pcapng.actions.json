@@ -1,0 +1,62 @@
+[
+ {
+  "label": "firmware query",
+  "start": 1796358219.5598164,
+  "end": 1796358219.594742
+ },
+ {
+  "label": "get probes",
+  "start": 1796358219.594742,
+  "end": 1796358228.7686594
+ },
+ {
+  "label": "layout 1 jrainbow1 red",
+  "start": 1796358228.7686594,
+  "end": 1796358241.5895004
+ },
+ {
+  "label": "layout 2 jrainbow1 black rest white",
+  "start": 1796358241.5895004,
+  "end": 1796358259.4313867
+ },
+ {
+  "label": "layout 3 first 7 green rest blue",
+  "start": 1796358259.4313867,
+  "end": 1796358310.1457207
+ },
+ {
+  "label": "fill jrainbow1 green",
+  "start": 1796358310.1457207,
+  "end": 1796358368.2348053
+ },
+ {
+  "label": "engine stopped; layout 1 jrainbow1 red (redo)",
+  "start": 1796358368.2348053,
+  "end": 1796358377.7403738
+ },
+ {
+  "label": "layout 3 first 7 green rest blue (redo)",
+  "start": 1796358377.7403738,
+  "end": 1796358397.6299627
+ },
+ {
+  "label": "fill leds 1-12 green, 13-40 red",
+  "start": 1796358397.6299627,
+  "end": 1796358411.1729267
+ },
+ {
+  "label": "fill leds 1-9 green, 10-40 red",
+  "start": 1796358411.1729267,
+  "end": 1796358432.7716808
+ },
+ {
+  "label": "resting 0x52 rainbow wave x2",
+  "start": 1796358432.7716808,
+  "end": 1796358476.0490434
+ },
+ {
+  "label": "engine restart (enable + frames)",
+  "start": 1796358476.0490434,
+  "end": null
+ }
+]

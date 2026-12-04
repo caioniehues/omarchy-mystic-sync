@@ -7,20 +7,29 @@ I²C) from one stdlib-only Python script; no OpenRGB server.
 
 - Each LED follows a source: `fans` (the intake fans' duty from CoolerControl),
   `gpu-curve` (the GPU fan curve's duty at the junction temperature),
-  `cpu-temp`, `gpu-temp`, `cpu-load` or `gpu-load`.
+  `cpu-temp`, `gpu-temp`, `cpu-load`, `gpu-load`, `hottest` / `busiest`
+  (whichever of CPU and GPU is further into its range) or `off` (that LED dark).
+  Temperatures and loads map through editable ranges.
 - The level runs through an OKLCH, HSV, or RGB palette (`hue`, `omarchy` synced
   live to your active Omarchy theme, `thermal`, `ice-fire`, `traffic`, `violet`,
   or your own), with optional independent palettes for Case and GPU, gamma-corrected
-  brightness (and hardware brightness `0x3E` on the Nitro+), and smooth 30 fps easing.
+  brightness (and hardware brightness `0x3E` on the Nitro+), and 30 fps easing that
+  shows heat at once (τ 0.07 s) and lets cooling drift (τ 1 s).
 - Case fans support `solid`, `breathe`, `wave`, and `dual` (two-zone) effects
-  over the 240-LED per-slot stream.
+  over the 240-LED per-slot stream; each header (JRGB1/2, JRAINBOW1/2) can follow
+  the case colour, the GPU colour or stay off.
+- Pause (the panel's switch, or `enabled: false`) hands both devices back their own
+  rainbow; stopping the engine does the same instead of freezing the last frame.
 - Ambient awareness: goes dark when Hyprland turns every screen off (via
   `.socket2.sock`), optionally dims with Night Light (`hyprsunset`), and
   optionally turns off during fullscreen media playback.
-- The tabbed popup (`Overview` / `Compose` / `Setup`) shows a 60 s CPU/GPU
-  thermal sparkline, dual-marker palette scale, quick brightness & lights toggle,
-  fan headers with duty bars, inline source/effect/ambient controls, and a
-  draggable-stop HSV palette composer with live hardware sweep testing.
+- The keyboard panel (`omarchy-shell caio.thermal-rgb toggle`) opens on a header
+  with the live CPU/GPU temperatures and loads and the pause switch, over three tabs
+  (`Overview` / `Compose` / `Setup`): a 60 s CPU/GPU thermal sparkline,
+  dual-marker palette scale, quick brightness & lights toggle, fan headers with
+  duty bars, inline source/effect/header/ambient controls, and a draggable-stop
+  palette composer whose stops read in the source's units (°C, % load, % duty)
+  with Low/High range fields and live hardware sweep testing.
 
 Built for an MSI B650 GAMING PLUS WIFI (MS-7E26, a 185-byte Mystic Light board)
 with a Sapphire Radeon RX 7800 XT Nitro+. Other boards and cards are not
@@ -30,13 +39,13 @@ supported: the GPU LED is only written on that card's PCI subsystem
 ## How it works
 
 ```
-/sys hwmon (k10temp, amdgpu, nct6687) ─┐                      ┌─ 0x53 frames (240 slots) → /dev/hidraw* → Mystic Light → fans
+/sys hwmon (k10temp, amdgpu, nct6687) ─┐                      ┌─ 0x53 frames (240 slots), 0x52 rest → /dev/hidraw* → Mystic Light → fans
 /proc/stat, gpu_busy_percent ──────────┼─ engine.py (4 Hz) ───┤
 /etc/coolercontrol/config.toml ────────┤   ≤ 30 fps easing    └─ regs 0x1A-0x1C, 0x3E → /dev/i2c-N → Nitro Glow → GPU LED
 Hyprland .socket2.sock, /proc (night) ─┘
           stdout: one JSON status line per second   ▲ stdin: reset, config, theme, preview, sweep
                         ▼                            │
-                 Service.qml ◄──── settings ──── BarWidget.qml
+                 Service.qml ◄──── settings ──── Panel.qml
 ```
 
 The plugin's service runs `engine.py` as a child process and restarts it if it
@@ -68,6 +77,7 @@ In the widget's settings (stored in `shell.json` with the bar entry):
 
 | Key | Meaning | Default |
 |---|---|---|
+| `enabled` | off pauses: board and GPU run their own rainbow (the panel's switch) | `true` |
 | `caseSource` | what the case fans follow | `fans` |
 | `gpuSource` | what the GPU LED follows | `gpu-curve` |
 | `palette` | case palette name (`hue`, `omarchy`, `thermal`, `ice-fire`, `traffic`, `violet`, or custom) | `hue` |
@@ -79,8 +89,11 @@ In the widget's settings (stored in `shell.json` with the bar entry):
 | `nightBrightness` | brightness cap (%) during Night Light | `25` |
 | `mediaDim` | turn LEDs off during fullscreen media players/browsers | `false` |
 | `palettes` | custom palettes from the composer: name → `{"space": "oklch"\|"hsv"\|"rgb", "stops": [...]}` | `{}` |
+| `ranges` | low/high per reading, from the composer's Low/High fields: `cpu-temp`, `gpu-temp` (0–125 °C), `cpu-load`, `gpu-load` (0–100 %) | 40–90, 40–100, 0–100, 0–100 |
+| `headers` | `JRGB1`, `JRGB2`, `JRAINBOW1`, `JRAINBOW2` → `case`, `gpu` or `off` (Setup tab) | all `case` |
 
-`cpu-temp` maps 40–90 °C, `gpu-temp` 40–100 °C (junction), loads 0–100 %.
+`palettes`, `ranges` and `headers` are edited from the panel, not the settings form.
+Terms are defined in [GLOSSARY.md](GLOSSARY.md).
 Invalid settings fall back to the defaults and show as a warning in the popup.
 
 ## Things learned the hard way
@@ -93,9 +106,11 @@ Invalid settings fall back to the defaults and show as a warning in the popup.
   The register map is in `docs/nitro-glow.md`.
 - **The fans share one LED stream.** The six intake fans are on a parallel
   splitter: every fan gets the same data from LED 1, so per-fan colours are
-  impossible. `solid` and `breathe` fill all 240 slots with one colour; `wave`
-  animates a 16-LED ring pattern across each fan, and `dual` puts the case
-  colour on slots 0–7 and the GPU colour on slots 8+.
+  impossible. Fans 1–3 have 10–12 LEDs, fans 4–6 have 8–9 (checked by eye,
+  NOTES.md). `solid` and `breathe` fill all 240 slots with one colour; `wave`
+  animates a 16-LED ring pattern, longer than any fan, so a fan shows part of
+  it; `dual` puts the case colour on slots 0–7 (JRGB1, JRGB2 and the fans'
+  LEDs 1–6) and the GPU colour on slots 8+.
 - **Mixed fan models render colours differently.** Fans 4–6 have a much
   stronger blue. Pure red, green, blue, blue-violet, purple and magenta match on
   both; anything mixing green, or red with a little blue, comes out bluer on
@@ -115,7 +130,7 @@ Invalid settings fall back to the defaults and show as a warning in the popup.
 ## Tests
 
 ```sh
-python3 -I -m unittest discover -s tests
+python3 -B -I -m unittest discover -s tests   # -B: a new __pycache__ in the plugin folder reloads the plugin
 omarchy plugin validate ~/Projects/omarchy-thermal-rgb   # the repo path, not the symlink
 ```
 

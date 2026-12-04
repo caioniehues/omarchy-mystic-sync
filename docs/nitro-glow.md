@@ -37,6 +37,13 @@ Sapphire's TRIXX 11.2.0, or this engine.
   TRIXX's defaults, so those were probably reset as well; only custom mode,
   which the engine uses, ignores them.
 
+## Resting effect
+
+When Thermal RGB is paused or stopped, `NitroGlow.rest` writes `0x15` = 100
+(TRIXX's rainbow speed) and then `0x10` = 0: the bar animates the chip's own
+rainbow across all 36 LEDs (checked by eye, 2026-12-04). The next frame reopens
+the chip, which writes `0x10` = 6 and restores `0x27`/`0x3E`.
+
 ## Telling a firmware setting from dead LEDs
 
 The chip's built-in animations are a split test. Rainbow (`0x10` = 0) lighting

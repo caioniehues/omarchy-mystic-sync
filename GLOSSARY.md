@@ -1,0 +1,56 @@
+# Thermal RGB
+
+Colours the case fans and the graphics card by fan duty, temperature or load, and shows the readings in the Omarchy bar.
+
+## Readings
+
+**Reading**:
+A raw sensor value in °C or %, such as CPU temperature (Tctl), GPU junction temperature, a load or the intake fans' duty.
+_Avoid_: metric, value
+
+**Source**:
+What a LED follows: the intake fans' duty (`fans`), the GPU fan curve (`gpu-curve`), one reading, the hottest or busiest of CPU and GPU, or nothing (`off`).
+
+**Range**:
+The span of readings, low to high, that is mapped onto a palette. Temperatures and loads have one each; `fans` and `gpu-curve` run from CoolerControl's floor duty to 100 %.
+
+**Level**:
+A reading placed within its range, from 0 at low to 1 at high.
+_Avoid_: fraction
+
+## Lighting
+
+**LED**:
+One of the two colours the engine works out each frame: `case` (the board's frame) and `gpu` (the Nitro+ light bar).
+_Avoid_: zone
+
+**Header**:
+A physical connector on the motherboard, such as JRAINBOW1; each is routed to the case LED, the GPU LED or off.
+_Avoid_: zone (for the connector)
+
+**Palette**:
+The colour stops a level is mapped through; built-in palettes are fixed, custom ones are composed by the user.
+
+**Stop**:
+A position on a palette, from 0 to 1, with its colour.
+
+**Preview**:
+A colour held on a LED for a moment while a palette is being composed; never saved. A sweep runs a palette's stops across a LED.
+
+**Effect**:
+How the engine animates the case frame: `solid`, `breathe`, `wave` or `dual`.
+
+**Resting effect**:
+The board's and the GPU chip's own rainbow, which they run with no engine driving them.
+
+**Paused**:
+Thermal RGB has stepped back (`enabled` off) and both devices run their resting effect; so do they after the engine is stopped with SIGTERM.
+_Avoid_: disabled, off
+
+**Dark**:
+Every LED is black while the engine keeps running: the screens are off, Lights off is on, fullscreen media dims them, or the brightness is 0.
+_Avoid_: paused, off
+
+**Device**:
+The MSI Mystic Light board (USB) or the Nitro+ LED chip (I²C).
+_Avoid_: controller

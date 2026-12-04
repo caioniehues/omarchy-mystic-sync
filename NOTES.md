@@ -22,7 +22,8 @@ Machine: MSI B650 GAMING PLUS WIFI (MS-7E26), Ryzen 5 7600X, Sapphire RX 7800 XT
 - GPU: Sapphire Nitro Glow V3 chip over i2c (`i2c-dev` loaded at boot); register map in `docs/nitro-glow.md`.
 - Board: Mystic Light USB 0db0:0076, 185-byte protocol, `/dev/hidraw*` (user-writable via OpenRGB udev rule).
 - The 6 intake fans are **addressable (ARGB) fans on a splitter**: every fan gets the same LED stream.
-  The first 3 have more LEDs than the last 3 (bisection: the first 3 showed colours from slots >8, the last 3 didn't).
+  Fans 1–3 have 10–12 LEDs, fans 4–6 have 8–9: LEDs 1–7 green / 8+ blue split every fan, 2026-12-04 (the old
+  bisection, "the last 3 didn't show slots >8", was wrong).
   They're two LED types, so the same colour looks slightly different (the "purple-ish blue").
   On a splitter you can't correct one model separately. One of the board's second headers is dead
   (logged here as "JRGB2" and in mystic-sync as "JRAINBOW2"; probably the same header, not re-checked).
@@ -37,6 +38,24 @@ Machine: MSI B650 GAMING PLUS WIFI (MS-7E26), Ryzen 5 7600X, Sapphire RX 7800 XT
 2. Stream: report 0x53 = `53 25 06 00 00` + 240 × RGB (725 bytes). **RGB order** (no swap in this mode).
    For one uniform colour, fill all 240 slots.
 - ioctl: HIDIOCSFEATURE = _IOC(RW,'H',0x06,len), HIDIOCGFEATURE = _IOC(RW,'H',0x07,len).
+
+### Slot layout (OpenRGB 1.1 source and rizin on `/usr/bin/openrgb` 1.1-1, checked by eye 2026-12-04)
+- Board table entry for 0x7E26 (`MSIMotherboard185Controller.cpp`; in the binary at vaddr `0x8a4e80`): 0 on-board,
+  0 JPIPE, 2 JRGB, zone set JRGB1, JRGB2, JRAINBOW1, JRAINBOW2, per-LED Direct.
+- The 240 slots of report 0x53 are: 0 JRGB1, 1 JRGB2, 2–41 JRAINBOW1 (40), 42–81 JRAINBOW2 (40), 82–201 JCORSAIR.
+  Slots 2–41 red lit every fan; slots 2–41 black with the rest white left them dark. `HEADERS` in `engine.py`.
+
+### Firmware and the other reports
+- Output report `01 B0` + `CC`×62, then read 64 B: byte 2 is the APROM version as two nibbles; `01 B6` gives LDROM
+  (OpenRGB `ReadFwVersion`). This board: `01 5a 03 …` (APROM 0.3), `01 5a 15 …` (LDROM 1.5). Common-PID boards put
+  their board id in the serial: `HID_UNIQ=7E2623032403` → MS-7E26. Shown on the panel's Setup tab.
+- GET 0x52 stores on_board colour flags as 0x87.
+
+### Resting effect (the board's own animation, 2026-12-04)
+- `resting_packet()`: the enable report with every zone effect 0x1A (Rainbow wave), colour flag bit 7 cleared (rainbow
+  instead of the zone colour), JCORSAIR effect 0x1A, save byte 0. Sent twice 50 ms apart it gives a smooth hardware
+  rainbow; the next enable report brings per-LED mode back. Frame 6471 of `docs/usb/mystic-layout-resting.pcapng` is
+  the exact report (the test fixture). The engine sends it when paused and on SIGTERM / stdin EOF.
 
 ### USB evidence (usb-rea, usbmon on bus 6)
 - Captures in `docs/usb/`: `mystic2.pcapng` (one write per colour, labelled) and `mystic-stream.pcapng` (20 fps stream).
@@ -92,6 +111,9 @@ Machine: MSI B650 GAMING PLUS WIFI (MS-7E26), Ryzen 5 7600X, Sapphire RX 7800 XT
   does not hot-reload it: run `omarchy-restart-shell` after editing QML. Editing `engine.py` only needs the engine
   restarted (kill its PID; the service restarts it within seconds).
 - `service.caseColor` is a string, so its `.r` is undefined; convert through a `color` property before mixing.
+- Importing `engine.py` from the plugin folder writes `__pycache__`, which reloads the plugin and restarts the engine:
+  run tests and one-off imports with `python3 -B`.
+- A service property named `enabled` would shadow `Item.enabled`; the service exposes `paused` instead.
 
 ## Running the engine by hand
 The engine exits when stdin closes, so hold a FIFO open:
