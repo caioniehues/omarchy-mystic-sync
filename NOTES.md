@@ -11,12 +11,24 @@ Machine: MSI B650 GAMING PLUS WIFI (MS-7E26), Ryzen 5 7600X, Sapphire RX 7800 XT
 - Headers: fan1 CPU, fan2 Pump (both = air-cooler fans), fan3 System #1 (6 intake on splitter),
   fan4-6 System #2-4 (exhaust).
 - CoolerControl 5.1.1 (`coolercontrold`, API 127.0.0.1:11987, login CCAdmin / default password, change it).
-  - Function `fn_smooth`: up immediately (2-25 %/step), down after 3 s (1-4 %/step), 2 °C deviance.
-  - `p_cpu_cooler` (Tctl): 30% up to 55, 40@65, 55@75, 80@85, 100@90 -> fan1, fan2.
-  - `p_case_cpu` (Tctl): 30% up to 60, 40@70, 55@80, 75@88, 100@93.
-  - `p_case_gpu` (GPU junction): 30% up to 60, 40@75, 55@85, 80@95, 100@100.
-  - `p_intake` = Mix Max(p_case_cpu, p_case_gpu) -> fan3-6.
-- Stress test (all-core): Tctl levels off at 87-88 °C, cooler 90 %, case 72 %; back to 30 % ~20 s after.
+  The panel writes through the API with a write-access token (`~/.config/caio.thermal-rgb/coolercontrol-token`).
+  - Base setup (what Restore returns to): CoolerControl's generated **Performance** set. fan1, fan2 → "CPU Cooler
+    (Performance)", Tctl `[30,40] [50,70] [65,100]`; fan3 → "Case Airflow (Performance)", Mix Max of a Tctl and a
+    GPU-junction part, both `[40,40] [60,80] [72,100]`; fan4-6 → "Case Exhaust (Performance)", that minus 15 %.
+    Function "Auto Fan (Performance)": deviance 1 °C, response 1 s, only downward.
+  - Generated presets come from `resources/auto_profiles.toml` in the daemon (tag 5.1.1); Silent smooths the CPU
+    cooler through an `Auto EMA temp1 8s` custom sensor.
+  - Older profiles `p_cpu_cooler`, `p_case_cpu`, `p_case_gpu`, `p_intake` and function `fn_smooth` still exist but
+    drive no header.
+- Stress test (all-core, on the older `p_*` curves): Tctl levels off at 87-88 °C, cooler 90 %, case 72 %.
+
+### State left at the end of the 2026-12-04 session
+- Active Mode **Thermal RGB · CPU Silent · Case Silent** (chosen in the panel). Also kept: Mode "CPU Silent · Case
+  Performance".
+- CPU smoothing was set to 4 s by mistake, then back to the preset's 8 s; the unused `Auto EMA temp1 4s` sensor
+  remains.
+- `~/.local/state/caio.thermal-rgb/cc-snapshot.json` exists: Restore (`r` in the wide view) returns to the
+  Performance base and deletes the 5 profiles, 1 function, 3 sensors and 2 Modes made since.
 
 ## RGB hardware
 - GPU: Sapphire Nitro Glow V3 chip over i2c (`i2c-dev` loaded at boot); register map in `docs/nitro-glow.md`.

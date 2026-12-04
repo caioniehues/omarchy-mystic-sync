@@ -165,6 +165,18 @@ live: dragging with the mouse, Shift with ↑↓, the LED preview, palette per p
 4. **Edits under a Mode.** An edit changes the profile the active Mode points at. Whether copying a profile inside a
    Mode needs that Mode updated afterwards is [U]; check against the daemon before step 2 ships.
 
+## Next session
+
+Live state to start from: NOTES.md, "State left at the end of the 2026-12-04 session". Open items, smallest first:
+
+1. Delete the unused `Auto EMA temp1 4s` sensor (`DELETE /custom-sensors/Auto%20EMA%20temp1%204s`), or let
+   Restore do it.
+2. Check by hand what only a mouse or the eye can: drag a curve point (then Discard), Shift with ↑↓ on a picked
+   point, the LED preview while dragging, "Palette per preset" across two Modes.
+3. A real stall: stop one fan briefly and check the bar icon and the "NOT SPINNING" badge.
+4. Consider a check before suggesting a setting: the panel showed the live role values; the reply relied on an
+   earlier status. Read `omarchy-shell caio.thermal-rgb status` (`roles`, `cc.mode`) before advising a change.
+
 ## Where each idea comes from
 
 | Idea | From | Used in |
