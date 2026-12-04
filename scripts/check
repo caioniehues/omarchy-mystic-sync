@@ -1,0 +1,26 @@
+#!/bin/sh
+# Everything a commit must pass; the pre-commit hook runs this (README, Tests). It writes nothing into the plugin
+# folder: Omarchy reloads the plugin on any new file there (PluginRegistry.qml localPluginWatcher).
+set -e
+cd "$(dirname "$(readlink -f "$0")")/.."   # readlink: the hook is a symlink in .git/hooks
+python3 -B -I -m unittest discover -s tests
+omarchy plugin validate "$PWD"
+for t in tests/js/*.test.js; do node "$t" > /dev/null; done
+ruff check --no-cache --quiet .
+# qmllint finds qs.Commons/qs.Ui only under a qs/ directory. Omarchy declares Style, Commons.Color and bar as plain
+# QtObjects, so each use of their members is a warning (README, Tests). These are the counts per file now: any other
+# count fails, so a fix or a new warning updates its number in the same commit.
+mkdir -p /tmp/qs-import && ln -sfn "${OMARCHY_PATH:?}/shell" /tmp/qs-import/qs
+/usr/lib/qt6/bin/qmllint -I /tmp/qs-import --json - ./*.qml 2> /dev/null | python3 -c '
+import json, os, sys
+known = {"ChoiceGrid.qml": 2, "ComposeTab.qml": 9, "CurveChart.qml": 2, "FanCard.qml": 3, "FansView.qml": 2,
+         "OverviewTab.qml": 7, "Panel.qml": 18, "PlainText.qml": 3, "SectionHeader.qml": 4, "StepRow.qml": 4,
+         "ToggleRow.qml": 1}
+bad = []
+for f in json.load(sys.stdin)["files"]:
+    name, found = os.path.basename(f["filename"]), [w for w in f["warnings"] if w["type"] != "info"]
+    if len(found) != known.get(name, 0):
+        bad.append(f"{name}: {len(found)} qmllint warnings, {known.get(name, 0)} expected")
+        bad += ["  {}:{}: {}".format(name, w.get("line"), w["message"]) for w in found]
+sys.exit("\n".join(bad) or None)
+'

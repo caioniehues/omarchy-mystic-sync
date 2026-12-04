@@ -256,6 +256,10 @@ Invalid settings fall back to the defaults and show as a warning in the popup.
 
 ## Tests
 
+`scripts/check` runs all of the commands below and `ruff check`, and fails when a file's
+qmllint warnings change from the count in the script. Run it before each commit, or
+let git run it: `ln -s ../../scripts/check .git/hooks/pre-commit`.
+
 ```sh
 cd ~/.config/omarchy/plugins/caio.thermal-rgb
 python3 -B -I -m unittest discover -s tests   # -B: a new __pycache__ in the plugin folder reloads the plugin
@@ -280,7 +284,7 @@ mistake planted at the end of each file is reported. It doesn't report a require
 property left unset on a Repeater's delegate either (`FanCard { widget: … }`): open
 every tab and the wide view and read `qs log` too.
 
-CI (`.github/workflows/tests.yml`) runs the unit tests and the Node tests.
+CI (`.github/workflows/tests.yml`) runs the unit tests, the Node tests and ruff 0.17.6.
 
 ## History
 
