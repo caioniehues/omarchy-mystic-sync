@@ -257,20 +257,17 @@ Panel {
 
   // ---- the fan view's controls: CoolerControl presets as Modes, and each role's tuning ----
   readonly property var presetNames: ["Silent", "Balanced", "Performance"]
-  readonly property var roleNames: ["cpu", "intake", "exhaust"]
+  readonly property var roleNames: ["cpu", "intake"]
   readonly property var roles: service && service.roles ? service.roles : ({})
-  // The presets a Thermal RGB Mode is named for ("Thermal RGB · CPU Silent · Case Balanced"), or none.
-  // Without one, the preset the role's profile was generated for ("CPU Cooler (Performance)").
-  readonly property var activePresets: {
-    const m = /^Thermal RGB \u00b7 CPU (\w+) \u00b7 Case (\w+)$/.exec(cc.mode || "")
-    if (m) return { cpu: m[1], case: m[2] }
-    const tail = /\((Silent|Balanced|Performance)\)$/
-    const c = roles.cpu ? tail.exec(roles.cpu.profile) : null, k = roles.intake ? tail.exec(roles.intake.profile) : null
-    return { cpu: c ? c[1] : "", case: k ? k[1] : "" }
+  // FAN PRESETS' rows, {group: {role, fans, preset}}: the cooler line, then each intake header (engine.py preset_status).
+  readonly property var presets: service && service.presets ? service.presets : ({})
+  function presetRowLabel(group) {
+    const g = presets[group], fan = g && g.fans.length === 1 ? fanByChannel(g.fans[0]) : null
+    return !g ? "" : fan ? fan.label + " · " + strings.t("role." + g.role) : strings.t("role." + g.role)
   }
   property string tuneRole: "cpu"
-  // Tuning not applied yet, for tuneRole: { fields: {...}, smoothing: seconds or undefined, pressure: points or undefined }.
-  property var tuneDraft: ({ fields: {}, smoothing: undefined, pressure: undefined })
+  // Tuning not applied yet, for tuneRole: { fields: {...}, smoothing: seconds or undefined }.
+  property var tuneDraft: ({ fields: {}, smoothing: undefined })
   property int holdDuty: 60
   readonly property var roleNow: roles[tuneRole] || null
   function tuneValue(key) {
@@ -278,17 +275,13 @@ Panel {
     return roleNow ? roleNow.function[key] : null
   }
   readonly property int smoothingNow: tuneDraft.smoothing !== undefined ? tuneDraft.smoothing : roleNow ? roleNow.smoothing : 0
-  // Positive pressure is how far the exhaust runs below the intake curve.
-  readonly property int pressureNow: tuneDraft.pressure !== undefined ? tuneDraft.pressure
-    : roles.exhaust && roles.exhaust.offset !== null ? -roles.exhaust.offset : 0
   readonly property bool tuneEdited: Object.keys(tuneDraft.fields).length > 0 || tuneDraft.smoothing !== undefined
-    || tuneDraft.pressure !== undefined
-  onTuneRoleChanged: tuneDraft = ({ fields: {}, smoothing: undefined, pressure: undefined })
+  onTuneRoleChanged: tuneDraft = ({ fields: {}, smoothing: undefined })
   function setTune(key, value) {
     const fields = Object.assign({}, tuneDraft.fields)
     if (roleNow && roleNow.function[key] === value) delete fields[key]
     else fields[key] = value
-    tuneDraft = { fields: fields, smoothing: tuneDraft.smoothing, pressure: tuneDraft.pressure }
+    tuneDraft = { fields: fields, smoothing: tuneDraft.smoothing }
   }
   function stepTune(key, dir, big, step, lo, hi) {
     const v = Number(tuneValue(key) || 0) + dir * (big ? step * 5 : step)
@@ -306,27 +299,25 @@ Panel {
     if (i < 0) i = 0
     const v = smoothingSteps[Math.max(0, Math.min(smoothingSteps.length - 1, i + dir))]
     const now = roleNow ? roleNow.smoothing : 0
-    tuneDraft = { fields: tuneDraft.fields, smoothing: v === now ? undefined : v, pressure: tuneDraft.pressure }
-  }
-  function stepPressure(dir, big) {
-    const v = Math.max(-50, Math.min(50, pressureNow + dir * (big ? 5 : 1)))
-    const now = roles.exhaust && roles.exhaust.offset !== null ? -roles.exhaust.offset : 0
-    tuneDraft = { fields: tuneDraft.fields, smoothing: tuneDraft.smoothing, pressure: v === now ? undefined : v }
+    tuneDraft = { fields: tuneDraft.fields, smoothing: v === now ? undefined : v }
   }
   function askTune() {
     const parts = []
     for (const k in tuneDraft.fields)
       if (k !== "step_size_min_decreasing") parts.push(strings.t("tune." + k) + " " + tuneLabel(k, tuneDraft.fields[k]))
     if (tuneDraft.smoothing !== undefined) parts.push(strings.t("tune.smoothing") + " " + smoothingLabel(tuneDraft.smoothing))
-    if (tuneDraft.pressure !== undefined) parts.push(strings.t("tune.pressure") + " " + pressureLabel(tuneDraft.pressure))
     confirmKind = "tune"
     confirmMessage = strings.t("confirm.tune").arg(strings.t("role." + tuneRole)).arg(parts.join(", "))
     confirmOpen = true
   }
-  function askPreset(cpu, kase) {
+  // A row picks its preset; a row on no preset now (a tuned or another profile) takes the picked one too.
+  function askPreset(group, preset) {
+    const pick = {}
+    for (const g in presets) pick[g] = g === group ? preset : presets[g].preset || preset
     confirmKind = "preset"
-    pendingPreset = { cpu: cpu, case: kase }
-    confirmMessage = strings.t("confirm.preset").arg(cpu).arg(kase)
+    pendingPreset = pick
+    confirmMessage = strings.t("confirm.preset").arg(Object.keys(pick)
+      .map(g => presetRowLabel(g) + " " + strings.t("preset." + pick[g])).join(", "))
     confirmOpen = true
   }
   property var pendingPreset: null
@@ -339,9 +330,6 @@ Panel {
     return strings.t("popup.percent").arg(Commons.I18n.formatNumber(v))
   }
   function smoothingLabel(v) { return v === 0 ? strings.t("tune.off") : strings.t("tune.seconds").arg(Commons.I18n.formatNumber(v)) }
-  function pressureLabel(v) {
-    return strings.t(v > 0 ? "tune.positive" : v < 0 ? "tune.negative" : "tune.neutral").arg(Commons.I18n.formatNumber(Math.abs(v)))
-  }
 
   // Palette per preset: each Thermal RGB Mode remembers the case palette last used under it.
   readonly property string modeName: cc.mode || ""
@@ -409,18 +397,17 @@ Panel {
     } else if (confirmKind === "restore") {
       service.ccSend({ cmd: "cc_restore" })
       drafts = ({})
-      tuneDraft = ({ fields: {}, smoothing: undefined, pressure: undefined })
+      tuneDraft = ({ fields: {}, smoothing: undefined })
     } else if (confirmKind === "hold") {
       service.ccSend({ cmd: "cc_hold", role: tuneRole, duty: holdDuty })
     } else if (confirmKind === "preset" && pendingPreset) {
-      service.ccSend({ cmd: "cc_preset", cpu: pendingPreset.cpu, case: pendingPreset.case })
+      service.ccSend({ cmd: "cc_preset", presets: pendingPreset })
     } else if (confirmKind === "tune") {
       const fields = tuneDraft.fields
       if (Object.keys(fields).length > 0 || tuneDraft.smoothing !== undefined)
         service.ccSend({ cmd: "cc_tune", role: tuneRole, fields: fields,
                          smoothing: tuneDraft.smoothing === undefined ? null : tuneDraft.smoothing })
-      if (tuneDraft.pressure !== undefined) service.ccSend({ cmd: "cc_pressure", pressure: tuneDraft.pressure })
-      tuneDraft = ({ fields: {}, smoothing: undefined, pressure: undefined })
+      tuneDraft = ({ fields: {}, smoothing: undefined })
     }
     closeConfirm()
   }

@@ -28,9 +28,11 @@ Item {
   readonly property var cc: status.cc ? status.cc : null
   readonly property var ccPlan: status.cc_plan ? status.cc_plan : null
   // These come only when they change (engine.py only_changed); each holds until the next. roles: each fan role's
-  // CoolerControl tuning, offset and curve range (engine.py role_settings); curves: what CoolerControl drives each
-  // fan by, by label; lists: what the panel offers, sent once per start (engine.py LISTS).
+  // CoolerControl tuning and curve range (engine.py role_settings); presets: FAN PRESETS' rows and the preset each runs
+  // (engine.py preset_status); curves: what CoolerControl drives each fan by, by label; lists: what the panel offers,
+  // sent once per start (engine.py LISTS).
   property var roles: ({})
+  property var presets: ({})
   property var curves: ({})
   property var lists: ({ sources: [], effects: [], palettes: [], board_rests: [], gpu_rests: [], max_palettes: 0,
                          max_scenes: 0 })
@@ -185,6 +187,7 @@ Item {
       if (!next || typeof next !== "object") return
       if (next.palettes !== undefined) palettes = next.palettes
       if (next.roles !== undefined) roles = next.roles
+      if (next.presets !== undefined) presets = next.presets
       if (next.curves !== undefined) curves = next.curves
       if (next.lists !== undefined) lists = next.lists
       if (next.scenes !== undefined) scenes = next.scenes

@@ -39,7 +39,7 @@ I²C) from one stdlib-only Python script; no OpenRGB server.
 - With a CoolerControl access token that has Write Access (fan view → COOLERCONTROL;
   stored in `~/.config/caio.thermal-rgb/coolercontrol-token`, mode 600), the wide view
   edits curves: drag a point, or pick one with Left/Right and move it with Up/Down and
-  `[`/`]`; `-`/`+` change an exhaust fan's offset. Apply says what it will write first:
+  `[`/`]`; `-`/`+` change the offset of a fan on an Overlay. Apply says what it will write first:
   a curve other fans share is copied for the edited fan (a Mix with its changed parts,
   an Overlay keeping its source), so the others keep theirs. The first edit saves every
   profile and fan assignment to `~/.local/state/caio.thermal-rgb/cc-snapshot.json`, and
@@ -52,12 +52,16 @@ I²C) from one stdlib-only Python script; no OpenRGB server.
   light at the current temperatures (System Fan #1 for `fans` and `gpu-curve`, the CPU
   fan for `cpu-fans`; the case LED first when both read it).
 - The fan view's FAN PRESETS, under the cards, switches CoolerControl's own Silent / Balanced / Performance
-  profiles for the CPU cooler and the case fans (CoolerControl keeps intake and exhaust
-  on one preset), generated once and kept as a Mode named `Thermal RGB · CPU … · Case …`;
+  profiles, one row each for the CPU cooler line (CPU fan, pump and System Fan #4, one
+  push-pull-push line on the cooler's curve) and for each intake header. CoolerControl's
+  generator takes one preset per kind and run, so each preset in use is a run of its own.
+  The set is generated once and kept as a Mode named `Thermal RGB · CPU … · Intake …`
+  (`Intake Silent / Performance` when the two intake headers differ); a row whose fans
+  run no preset (a tuned copy) shows none and takes the one picked on another row.
   "Palette per preset" makes each Mode remember the case palette. FAN TUNING sets one
   role's response delay, hysteresis (and whether only when slowing), max step up and
   down, always reaching 0/100 %, and temperature smoothing (an `Auto EMA` custom
-  sensor); for exhaust also the pressure (how far it runs below intake). A setting other
+  sensor). A setting other
   fans share is copied for the role. HOLD A SPEED pins a role at 20–100 % until
   Release, after a dialog, kept across engine restarts; the last Release makes the Mode
   active again that the hold cleared. The CPU cooler is never held below what its curve

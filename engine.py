@@ -41,12 +41,17 @@ CC_TOKEN = os.path.expanduser("~/.config/caio.thermal-rgb/coolercontrol-token") 
 CC_STATE = os.path.expanduser("~/.local/state/caio.thermal-rgb")
 IDENTIFY_SECONDS = 4  # how long Identify runs a fan flat out
 GAME_LINGER = 30      # seconds the game Mode stays after the last game window closes
-# The board's headers by what they cool, as CoolerControl's profile generator names the kinds. fan4 (System #2) is empty:
+# The board's headers by what they cool, as CoolerControl's profile generator names the kinds. fan6 (System #4, exhaust)
+# sits in line behind the cooler's two fans (push-pull-push), so it runs the cooler's curve. fan4 (System #2) is empty:
 # in no role, so it is no fan (role_of), and the fan list and the stall check leave it out.
-ROLES = {"cpu": ("fan1", "fan2"), "intake": ("fan3", "fan5"), "exhaust": ("fan6",)}
-ROLE_KINDS = {"cpu": "CpuCooler", "intake": "CaseIntake", "exhaust": "CaseExhaust"}
-ROLE_LABELS = {"cpu": "CPU cooler", "intake": "Intake", "exhaust": "Exhaust"}   # in copied profile names
+ROLES = {"cpu": ("fan1", "fan2", "fan6"), "intake": ("fan3", "fan5")}
+ROLE_KINDS = {"cpu": "CpuCooler", "intake": "CaseIntake"}
+ROLE_LABELS = {"cpu": "CPU cooler", "intake": "Intake"}   # in copied profile names
 PRESETS = ("Silent", "Balanced", "Performance")
+# What one FAN PRESETS row sets: the cooler line together, each intake header alone. GENERATED is the name the generator
+# gives a kind's profile, "CPU Cooler (Balanced, Calibrated)" (profile_generation/mod.rs, profile_name, tag 5.1.1).
+PRESET_GROUPS = {"cpu": ROLES["cpu"], **{fan: (fan,) for fan in ROLES["intake"]}}
+GENERATED = {"cpu": "CPU Cooler", "intake": "Case Airflow"}
 # The Function fields a role's tuning sets: (type, lowest, highest); bool fields have no range.
 TUNE_FIELDS = {"response_delay": (int, 0, 60), "deviance": (float, 0, 10), "only_downward": (bool,),
                "duty_maximum": (int, 1, 100), "step_size_min_decreasing": (int, 0, 100),
@@ -328,8 +333,7 @@ def fan_span(source, chains):
 
 def role_settings(config, cpu_model=None):
     """What each role runs by, for the fan view's FAN TUNING: {role: {"function": its TUNE_FIELDS, "smoothing": EMA seconds
-    or 0, "offset": its overlay's static offset or None, "range": [lowest, highest] duty, "profile"}}, from its first
-    header's first curve."""
+    or 0, "range": [lowest, highest] duty, "profile"}}, from its first header's first curve."""
     names = config.get("devices", {})
     profiles = {p.get("uid"): p for p in config.get("profiles", [])}
     functions = {f.get("uid"): f for f in config.get("functions", [])}
@@ -354,8 +358,18 @@ def role_settings(config, cpu_model=None):
         rng = chain_range(chain)
         out[role] = {"function": {k: fn.get(k) for k in TUNE_FIELDS},
                      "smoothing": ema.get("time_window_seconds", 0) if ema.get("cs_type") == "ExponentialMovingAvg" else 0,
-                     "offset": chain["offset"][0][1] if chain["offset"] and len(chain["offset"]) == 1 else None,
                      "range": list(rng) if rng else None, "profile": chain["profile"]}
+    return out
+
+def preset_status(chains):
+    """For FAN PRESETS: {group: {"role", "fans", "preset"}}, the preset each PRESET_GROUPS entry runs, read from its
+    headers' profile names, or "" when they differ or one runs anything else (a tuned copy, another kind's)."""
+    out = {}
+    for group, fans in PRESET_GROUPS.items():
+        role = role_of(fans[0])
+        pattern = re.escape(GENERATED[role]) + r" \((Silent|Balanced|Performance)(?:, Calibrated)?\)"
+        found = {m.group(1) if (m := re.fullmatch(pattern, chains.get(fan, {}).get("profile", ""))) else "" for fan in fans}
+        out[group] = {"role": role, "fans": list(fans), "preset": found.pop() if len(found) == 1 else ""}
     return out
 
 
@@ -794,22 +808,18 @@ class CoolerControl:
         self.change(now, plan_tune(now["profiles"], now["functions"], now["sensors"], now["assigned"], devices,
                                    ROLES[role], fields, smoothing, ROLE_LABELS[role], lambda: str(uuid.uuid4())))
 
-    def _pressure(self, pressure):
-        """Positive pressure: the exhaust runs this many points below the intake curve (negative: above it)."""
-        if type(pressure) is not int or not -50 <= pressure <= 50:
-            raise ValueError("pressure is -50 to 50 points")
-        now = self.everything()
-        self.change(now, plan_change(now["profiles"], now["assigned"], ROLES["exhaust"], lambda p: p, [(50, -pressure)],
-                                     ROLE_LABELS["exhaust"], lambda: str(uuid.uuid4())))
-
-    def _preset(self, cpu, case):
-        """CoolerControl's own Silent / Balanced / Performance profiles for the CPU cooler and the case fans, kept as a
-        Mode named for the pair: generated and saved the first time, switched to after that."""
-        if cpu not in PRESETS or case not in PRESETS:
-            raise ValueError("a preset is Silent, Balanced or Performance")
+    def _preset(self, presets):
+        """CoolerControl's own Silent / Balanced / Performance profiles, one preset per PRESET_GROUPS entry ({group:
+        preset}), kept as a Mode named for the set: generated and saved the first time, switched to after that. The
+        generator takes one preset per kind and run, so each preset in use is a run of its own, one after the other:
+        a later run reuses by name what an earlier one made."""
+        if (not isinstance(presets, dict) or set(presets) != set(PRESET_GROUPS)
+                or any(p not in PRESETS for p in presets.values())):
+            raise ValueError("a preset is Silent, Balanced or Performance, one for each FAN PRESETS row")
         if self.held():
             raise CCError("release the held fans first")
-        name = f"Thermal RGB \u00b7 CPU {cpu} \u00b7 Case {case}"
+        intake = [presets[fan] for fan in ROLES["intake"]]
+        name = f"Thermal RGB · CPU {presets['cpu']} · Intake {' / '.join(intake) if len(set(intake)) > 1 else intake[0]}"
         mode = next((m for m in self.request("GET", "/modes")["modes"] if m["name"] == name), None)
         now = self.everything()
         if mode is not None:
@@ -820,20 +830,23 @@ class CoolerControl:
         devices = now["devices"]
         cpu_uid = next(d["uid"] for d in devices if d.get("type") == "CPU")
         gpu_uid = next(d["uid"] for d in devices if d.get("type") == "GPU" and d["name"] == "amdgpu")
-        proposal = self.request("POST", "/profiles/generate", {
-            "assignments": [{"device_uid": now["board"], "channel_name": f, "kind": ROLE_KINDS[role]}
-                            for role, fans in ROLES.items() for f in fans],
-            "key_temps": {"cpu": {"temp_name": "temp1", "device_uid": cpu_uid},
-                          "gpu": {"temp_name": "temp2", "device_uid": gpu_uid}},
-            "global_preset": case,
-            "preset_overrides": [] if cpu == case else [{"kind": "CpuCooler", "preset": cpu}]})
-        ops = ([("post_sensor", c, None) for c in proposal["custom_sensors"]]
-               + [("post_function", f, None) for f in proposal["functions"]]
-               + [("post", p, None) for p in proposal["profiles"]]
-               + [("assign", a["channel_name"], a["profile_uid"]) for a in proposal["assignments"]
-                  if a["device_uid"] == now["board"] and now["assigned"].get(a["channel_name"]) != a["profile_uid"]])
         self.snapshot(now)
-        self.change(now, ops, into_mode=False)
+        for preset in PRESETS:
+            fans = [fan for group, members in PRESET_GROUPS.items() if presets[group] == preset for fan in members]
+            if not fans:
+                continue
+            proposal = self.request("POST", "/profiles/generate", {
+                "assignments": [{"device_uid": now["board"], "channel_name": f, "kind": ROLE_KINDS[role_of(f)]} for f in fans],
+                "key_temps": {"cpu": {"temp_name": "temp1", "device_uid": cpu_uid},
+                              "gpu": {"temp_name": "temp2", "device_uid": gpu_uid}},
+                "global_preset": preset})
+            ops = ([("post_sensor", c, None) for c in proposal["custom_sensors"]]
+                   + [("post_function", f, None) for f in proposal["functions"]]
+                   + [("post", p, None) for p in proposal["profiles"]]
+                   + [("assign", a["channel_name"], a["profile_uid"]) for a in proposal["assignments"]
+                      if a["device_uid"] == now["board"] and now["assigned"].get(a["channel_name"]) != a["profile_uid"]])
+            self.change(now, ops, into_mode=False)
+            now = self.everything()
         made = self.request("POST", "/modes", {"name": name})   # from the settings now, and made active
         self.created("modes", made["uid"])
         self.state = dict(self.state, mode=name)
@@ -1939,8 +1952,8 @@ def run(board, gpu_led):
                                  "gpu_led": gpu_led.state,
                                  "curves": "ok" if chains else "missing"},
                       # Only when they change; Service.qml keeps the last of each. lists goes once per start.
-                      **only_changed({"lists": LISTS, "palettes": palettes_status, "roles": roles, "curves": curves,
-                                      "scenes": cfg["scenes"], "modes": modes}, sent)}
+                      **only_changed({"lists": LISTS, "palettes": palettes_status, "roles": roles, "presets": preset_status(chains),
+                                      "curves": curves, "scenes": cfg["scenes"], "modes": modes}, sent)}
             try:
                 print(json.dumps(status, separators=(",", ":")), flush=True)
             except BrokenPipeError:
@@ -2006,11 +2019,9 @@ def run(board, gpu_led):
                 elif cmd == "cc_restore":
                     cc.submit("restore")
                 elif cmd == "cc_preset":
-                    cc.submit("preset", msg.get("cpu"), msg.get("case"))
+                    cc.submit("preset", msg.get("presets"))
                 elif cmd == "cc_tune" and msg.get("role") in ROLES:
                     cc.submit("tune", msg["role"], msg.get("fields") or {}, msg.get("smoothing"))
-                elif cmd == "cc_pressure":
-                    cc.submit("pressure", msg.get("pressure"))
                 elif cmd == "cc_hold" and msg.get("role") in ROLES:
                     need = None   # the CPU cooler never below what its curve asks for now; flat out if that's unknown
                     if msg["role"] == "cpu":

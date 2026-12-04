@@ -34,7 +34,8 @@ CAPTURED_RESTING = bytes.fromhex(
 
 def cc_config(cpu_part, gpu_part):
     """A CoolerControl config.toml shaped like the real one: CPU fan and pump on one curve, both intake headers on the max
-    of a CPU and a GPU part, the exhaust fan on the intake minus 15 %, and the empty header unmanaged."""
+    of a CPU and a GPU part, System #4 on the intake minus 15 % (as before a preset moves it onto the cooler's curve),
+    and the empty header unmanaged."""
     def graph(uid, points, device, sensor):
         return (f'[[profiles]]\nuid = "{uid}"\nname = "{uid.title()}"\np_type = "Graph"\nspeed_profile = {points}\n'
                 f'temp_source = {{ temp_name = "{sensor}", device_uid = "{device}" }}\n')
@@ -621,18 +622,31 @@ def tuned_config():
 
 
 class Roles(unittest.TestCase):
-    """The three fan roles: what range each curve spans, the LED sources that follow them, and per-role tuning."""
+    """The fan roles: what range each curve spans, the LED sources that follow them, and per-role tuning."""
     def setUp(self):
         self.cfg = tuned_config()
+        self.cfg["device-settings"]["board"]["fan6"]["profile_uid"] = "cooler"   # on the cooler line, as a preset puts it
         self.chains = engine.resolve_chains(self.cfg, "Test CPU")
         self.uids = iter(f"new{i}" for i in range(20))
 
-    def test_each_role_spans_its_curve_and_the_exhaust_offset(self):
+    def test_each_role_spans_its_curve(self):
         self.assertEqual({r: engine.chain_range(self.chains[f[0]]) for r, f in engine.ROLES.items()},
-                         {"cpu": (40.0, 100.0), "intake": (40.0, 100.0), "exhaust": (25.0, 85.0)})
+                         {"cpu": (40.0, 100.0), "intake": (40.0, 100.0)})
+
+    def test_fan_presets_read_each_group_from_its_profile_names(self):
+        chains = {f: {"profile": "CPU Cooler (Balanced, Calibrated)"} for f in ("fan1", "fan2")}
+        chains.update(fan6={"profile": "Case Exhaust (Balanced, Calibrated)"}, fan3={"profile": "Case Airflow (Silent)"},
+                      fan5={"profile": "Case Airflow (Performance, Calibrated) · Intake"})
+        self.assertEqual(engine.preset_status(chains),
+                         {"cpu": {"role": "cpu", "fans": ["fan1", "fan2", "fan6"], "preset": ""},   # fan6 not on the cooler's
+                          "fan3": {"role": "intake", "fans": ["fan3"], "preset": "Silent"},
+                          "fan5": {"role": "intake", "fans": ["fan5"], "preset": ""}})   # a tuned copy is no preset
+        chains["fan6"] = chains["fan1"]
+        del chains["fan3"]   # CoolerControl's config unread: no curve
+        self.assertEqual([g["preset"] for g in engine.preset_status(chains).values()], ["Balanced", "", ""])
 
     def test_led_sources_follow_a_role_across_its_range(self):
-        duties = [70, 70, 40, 55, 55, 55]   # over cpu 40-100 %, intake 40-100 %, exhaust 25-85 %
+        duties = [70, 70, 40, 55, 55, 55]   # over cpu 40-100 % and intake 40-100 %
         s = {"fans": [{"duty": d} for d in duties], "gpu": None}
         level = lambda src: engine.source_level(src, s, engine.RANGES, self.chains)
         self.assertEqual((level("cpu-fans"), level("fans")), (0.5, 0.0))
@@ -644,8 +658,8 @@ class Roles(unittest.TestCase):
         self.assertEqual(roles["cpu"]["function"], {"response_delay": 1, "deviance": 1.0, "only_downward": True,
                                                     "duty_maximum": 100, "step_size_min_decreasing": 0, "step_size_max_decreasing": 0,
                                                     "bypass_min_at_extremes": False})
-        self.assertEqual((roles["cpu"]["smoothing"], roles["exhaust"]["offset"], roles["intake"]["offset"]), (0, -15, None))
-        self.assertEqual(roles["exhaust"]["range"], [25.0, 85.0])
+        self.assertEqual((list(roles), roles["cpu"]["smoothing"], roles["intake"]["range"]), (["cpu", "intake"], 0, [40.0, 100.0]))
+        self.assertNotIn("offset", roles["cpu"])   # only Pressure read it
 
     def plan(self, role, fields, smoothing=None):
         profiles = {p["uid"]: p for p in self.cfg["profiles"]}
@@ -660,13 +674,11 @@ class Roles(unittest.TestCase):
         self.assertEqual((ops[0][1]["response_delay"], ops[0][1]["name"]), (4, "Auto Fan (Performance) · Cpu"))
         self.assertEqual(ops[1][1]["function_uid"], "new0")   # the cooler is only the CPU fans': changed in place
 
-    def test_tuning_intake_leaves_the_exhaust_on_the_old_function(self):
+    def test_tuning_intake_leaves_the_cooler_line_on_the_old_function(self):
         ops = self.plan("intake", {"only_downward": False})
-        self.assertEqual([(op[0], op[1]["uid"] if op[0] != "assign" else op[2]) for op in ops],
-                         [("post_function", "new0"), ("post", "new1"), ("post", "new2"), ("post", "new3"), ("assign", "new3"),
-                          ("assign", "new3")])   # both intake headers
-        self.assertEqual([op[1] for op in ops if op[0] == "assign"], ["fan3", "fan5"])   # never the empty fan4
-        self.assertEqual(ops[3][1]["member_profile_uids"], ["new1", "new2"])
+        self.assertEqual([(op[0], op[1]["uid"]) for op in ops],
+                         [("post_function", "new0"), ("put", "case_cpu"), ("put", "case_gpu")])   # only intake's: in place
+        self.assertEqual([ops[1][1]["function_uid"], ops[2][1]["function_uid"]], ["new0", "new0"])
 
     def test_a_function_only_the_role_uses_is_changed_in_place(self):
         self.cfg["functions"].append(dict(self.cfg["functions"][1], uid="mine", name="Mine"))
@@ -694,10 +706,10 @@ class Roles(unittest.TestCase):
                                 engine.ROLES["cpu"], {}, 0, "Cpu", lambda: "x")
         self.assertEqual([(op[0], op[1]["temp_source"]) for op in back], [("put", {"temp_name": "temp1", "device_uid": "cpu"})])
 
-    def test_pressure_changes_the_exhaust_offset_in_place(self):
+    def test_an_offset_only_its_fan_uses_changes_in_place(self):
         profiles = {p["uid"]: p for p in self.cfg["profiles"]}
-        assigned = {f: s["profile_uid"] for f, s in self.cfg["device-settings"]["board"].items()}
-        ops = engine.plan_change(profiles, assigned, engine.ROLES["exhaust"], lambda p: p, [(50, -5)], "Exhaust", lambda: "x")
+        assigned = dict({f: s["profile_uid"] for f, s in self.cfg["device-settings"]["board"].items()}, fan6="exhaust")
+        ops = engine.plan_change(profiles, assigned, ["fan6"], lambda p: p, [(50, -5)], "Fan", lambda: "x")
         self.assertEqual([(op[0], op[1]["uid"], op[1]["offset_profile"]) for op in ops], [("put", "exhaust", [[50, -5]])])
 
     def test_a_draft_shows_on_the_leds_that_read_its_header(self):
@@ -715,7 +727,7 @@ class Roles(unittest.TestCase):
 
     def test_each_header_is_in_one_role_and_the_empty_one_in_none(self):   # the fan list leaves a header in none out
         self.assertEqual([engine.role_of(f) for f in ("fan1", "fan2", "fan3", "fan4", "fan5", "fan6", None)],
-                         ["cpu", "cpu", "intake", None, "intake", "exhaust", None])
+                         ["cpu", "cpu", "intake", None, "intake", "cpu", None])   # System #4: push-pull-push with the cooler
 
     def test_game_mode_starts_with_a_game_and_ends_thirty_seconds_after_the_last(self):
         self.assertEqual(engine.game_job(True, False, 0, "loud"), "start")
@@ -767,8 +779,8 @@ class FakeCoolerControl(http.server.BaseHTTPRequestHandler):
             if self.command == "DELETE" and self.path.startswith(path + "/"):
                 del store[urllib.parse.unquote(self.path[len(path) + 1:])]
                 return self.reply(200, None)
-        if (self.command, self.path) == ("POST", "/profiles/generate"):
-            return self.reply(200, cc.proposal)
+        if (self.command, self.path) == ("POST", "/profiles/generate"):   # a list: one proposal per run, in order
+            return self.reply(200, cc.proposal.pop(0) if isinstance(cc.proposal, list) else cc.proposal)
         if (self.command, self.path) == ("GET", "/modes"):
             return self.reply(200, {"modes": cc.modes})
         if (self.command, self.path) == ("GET", "/modes-active"):
@@ -1021,39 +1033,40 @@ class CoolerControlRoles(unittest.TestCase):
         self.client.submit("set_token", self.cc.token)
         self.run_jobs()
 
-    def silent_cpu(self):
+    def silent_cpu(self):   # CoolerControl's run for the cooler line on Silent
         return {"custom_sensors": [{"id": "Auto EMA temp1 8s", "cs_type": "ExponentialMovingAvg", "time_window_seconds": 8,
                                     "sources": [{"temp_source": {"temp_name": "temp1", "device_uid": "cpu"}, "weight": 1}]}],
                 "functions": [{"uid": "f1", "name": "Auto Fan (Silent)", "f_type": "Identity"}],
                 "profiles": [{"uid": "p1", "name": "CPU Cooler (Silent)", "p_type": "Graph", "function_uid": "f1",
                               "speed_profile": [[45.0, 20], [85.0, 100]],
                               "temp_source": {"temp_name": "Auto EMA temp1 8s", "device_uid": "sensors"}}],
-                "assignments": [{"device_uid": "board", "channel_name": f, "profile_uid": u} for f, u in
-                                [("fan1", "p1"), ("fan2", "p1"), ("fan3", "intake"), ("fan5", "intake"),
-                                 ("fan6", "exhaust")]]}
+                "assignments": [{"device_uid": "board", "channel_name": f, "profile_uid": "p1"} for f in ("fan1", "fan2", "fan6")]}
+
+    @staticmethod
+    def run_of(*pairs):   # a run whose profiles exist already: CoolerControl reuses them by name
+        return {"custom_sensors": [], "functions": [], "profiles": [],
+                "assignments": [{"device_uid": "board", "channel_name": f, "profile_uid": u} for f, u in pairs]}
 
     def test_a_preset_is_generated_kept_as_a_mode_and_restore_removes_it(self):
-        self.cc.proposal = self.silent_cpu()
-        self.client.submit("preset", "Silent", "Performance")
+        self.cc.proposal = [self.silent_cpu(), self.run_of(("fan3", "intake"), ("fan5", "intake"))]
+        self.client.submit("preset", {"cpu": "Silent", "fan3": "Performance", "fan5": "Performance"})
         state = self.run_jobs()
-        self.assertEqual((state["error"], state["mode"]), ("", "Thermal RGB · CPU Silent · Case Performance"))
-        body = next(b for m, p, b in self.cc.requests if p == "/profiles/generate")
-        self.assertEqual(body, {"assignments": [{"device_uid": "board", "channel_name": f, "kind": k} for f, k in
-                                                [("fan1", "CpuCooler"), ("fan2", "CpuCooler"), ("fan3", "CaseIntake"),
-                                                 ("fan5", "CaseIntake"), ("fan6", "CaseExhaust")]],
-                                "key_temps": {"cpu": {"temp_name": "temp1", "device_uid": "cpu"},
-                                              "gpu": {"temp_name": "temp2", "device_uid": "gpu"}},
-                                "global_preset": "Performance", "preset_overrides": [{"kind": "CpuCooler", "preset": "Silent"}]})
-        self.assertEqual((self.cc.assigned["fan1"], self.cc.assigned["fan3"], list(self.cc.sensors), self.cc.active),
-                         ("p1", "intake", ["Auto EMA temp1 8s"], "mode0"))
-        self.cc.proposal = {"custom_sensors": [], "functions": [], "profiles": [],
-                            "assignments": [{"device_uid": "board", "channel_name": "fan1", "profile_uid": "cooler"},
-                                            {"device_uid": "board", "channel_name": "fan2", "profile_uid": "cooler"}]}
-        self.client.submit("preset", "Performance", "Performance")
-        self.assertEqual(self.run_jobs()["mode"], "Thermal RGB · CPU Performance · Case Performance")
-        self.assertEqual(self.cc.assigned["fan1"], "cooler")
+        self.assertEqual((state["error"], state["mode"]), ("", "Thermal RGB · CPU Silent · Intake Performance"))
+        temps = {"cpu": {"temp_name": "temp1", "device_uid": "cpu"}, "gpu": {"temp_name": "temp2", "device_uid": "gpu"}}
+        self.assertEqual([b for m, p, b in self.cc.requests if p == "/profiles/generate"], [   # one run per preset in use
+            {"assignments": [{"device_uid": "board", "channel_name": f, "kind": "CpuCooler"} for f in ("fan1", "fan2", "fan6")],
+             "key_temps": temps, "global_preset": "Silent"},
+            {"assignments": [{"device_uid": "board", "channel_name": f, "kind": "CaseIntake"} for f in ("fan3", "fan5")],
+             "key_temps": temps, "global_preset": "Performance"}])
+        self.assertEqual((self.cc.assigned["fan1"], self.cc.assigned["fan6"], self.cc.assigned["fan3"], list(self.cc.sensors),
+                          self.cc.active), ("p1", "p1", "intake", ["Auto EMA temp1 8s"], "mode0"))
+        self.cc.proposal = self.run_of(*[(f, "cooler") for f in ("fan1", "fan2", "fan6")], ("fan3", "intake"), ("fan5", "intake"))
+        self.client.submit("preset", {"cpu": "Performance", "fan3": "Performance", "fan5": "Performance"})
+        self.assertEqual(self.run_jobs()["mode"], "Thermal RGB · CPU Performance · Intake Performance")
+        self.assertEqual((self.cc.assigned["fan1"], self.cc.assigned["fan6"]), ("cooler", "cooler"))
         generated = len([p for m, p, b in self.cc.requests if p == "/profiles/generate"])
-        self.client.submit("preset", "Silent", "Performance")   # made before: switched to, not generated again
+        self.assertEqual(generated, 3)   # one preset in use: one run
+        self.client.submit("preset", {"cpu": "Silent", "fan3": "Performance", "fan5": "Performance"})   # made before: switched to
         self.run_jobs()
         self.assertEqual((self.cc.assigned["fan1"], self.cc.active), ("p1", "mode0"))
         self.assertEqual(len([p for m, p, b in self.cc.requests if p == "/profiles/generate"]), generated)
@@ -1061,8 +1074,21 @@ class CoolerControlRoles(unittest.TestCase):
         self.assertEqual(self.run_jobs()["snapshot"], False)
         self.assertEqual(self.everything(), self.before)
 
-    def test_mixed_case_presets_and_unknown_names_are_refused(self):
-        self.client.submit("preset", "Loud", "Silent")
+    def test_each_intake_header_takes_its_own_preset(self):
+        self.cc.proposal = [self.run_of(("fan3", "intake")), self.run_of(*[(f, "cooler") for f in ("fan1", "fan2", "fan6")]),
+                            self.run_of(("fan5", "cooler"))]
+        self.client.submit("preset", {"cpu": "Balanced", "fan3": "Silent", "fan5": "Performance"})
+        state = self.run_jobs()
+        self.assertEqual((state["error"], state["mode"]), ("", "Thermal RGB · CPU Balanced · Intake Silent / Performance"))
+        runs = [(b["global_preset"], [a["channel_name"] for a in b["assignments"]])
+                for m, p, b in self.cc.requests if p == "/profiles/generate"]
+        self.assertEqual(runs, [("Silent", ["fan3"]), ("Balanced", ["fan1", "fan2", "fan6"]), ("Performance", ["fan5"])])
+        self.assertEqual([self.cc.assigned[f] for f in ("fan4", "fan5", "fan6")], ["0", "cooler", "cooler"])   # never fan4
+
+    def test_unknown_preset_names_and_missing_fans_are_refused(self):
+        self.client.submit("preset", {"cpu": "Loud", "fan3": "Silent", "fan5": "Silent"})
+        self.assertIn("Silent, Balanced or Performance", self.run_jobs()["error"])
+        self.client.submit("preset", {"cpu": "Silent"})
         self.assertIn("Silent, Balanced or Performance", self.run_jobs()["error"])
         self.assertEqual([p for m, p, b in self.cc.requests if m != "GET"], [])
 
@@ -1077,37 +1103,34 @@ class CoolerControlRoles(unittest.TestCase):
         self.run_jobs()
         self.assertEqual(self.everything(), self.before)
 
-    def test_pressure_moves_the_exhaust_offset(self):
-        self.client.submit("pressure", 25)
-        self.assertEqual(self.run_jobs()["error"], "")
-        self.assertEqual(self.cc.profiles["exhaust"]["offset_profile"], [[50, -25]])
-        self.client.submit("pressure", 120)
-        self.assertIn("pressure", self.run_jobs()["error"])
-
     def test_a_hold_pins_a_role_until_released(self):
-        self.client.submit("hold", "exhaust", 60)
+        self.client.submit("hold", "intake", 60)
         state = self.run_jobs()
-        self.assertEqual((state["hold"], self.cc.assigned["fan4"], self.cc.assigned["fan6"]), ({"exhaust": 60}, "0", "manual 60"))
+        self.assertEqual((state["hold"], self.cc.assigned["fan4"], self.cc.assigned["fan3"], self.cc.assigned["fan5"]),
+                         ({"intake": 60}, "0", "manual 60", "manual 60"))
         self.assertEqual(engine.CoolerControl(self.client.api, self.token, os.path.join(self.dir, "state"),
-                                              start=False).state["hold"], {"exhaust": 60})   # kept across restarts
+                                              start=False).state["hold"], {"intake": 60})   # kept across restarts
         self.client.submit("apply", "fan1", [[(30.0, 35), (65.0, 100)]], None, "Fan")
         self.assertIn("release", self.run_jobs()["error"])
-        self.client.submit("release", "exhaust")
+        self.client.submit("release", "intake")
         state = self.run_jobs()
-        self.assertEqual((state["hold"], self.cc.assigned["fan6"]), ({}, "exhaust"))
+        self.assertEqual((state["hold"], self.cc.assigned["fan3"], self.cc.assigned["fan5"]), ({}, "intake", "intake"))
         self.client.submit("hold", "cpu", 10)
         self.assertIn("20-100", self.run_jobs()["error"])
+        self.client.submit("hold", "exhaust", 60)   # no such role any more: System #4 is on the cooler line
+        self.assertIn("unknown fan role", self.run_jobs()["error"])
 
     def test_holds_keep_the_mode_until_the_last_release(self):
         self.cc.modes, self.cc.active = [{"uid": "m", "name": "Thermal RGB · Test", "settings": dict(self.cc.assigned)}], "m"
-        self.client.submit("hold", "exhaust", 60)
+        self.client.submit("hold", "intake", 60)
         self.client.submit("hold", "cpu", 50)   # the first hold cleared the Mode: the second keeps the first one's
-        self.client.submit("release", "exhaust")
+        self.client.submit("release", "intake")
         self.assertEqual(self.run_jobs()["error"], "")
-        self.assertEqual((self.cc.active, self.cc.assigned["fan1"]), (None, "manual 50"))
+        self.assertEqual((self.cc.active, self.cc.assigned["fan1"], self.cc.assigned["fan6"]), (None, "manual 50", "manual 50"))
         self.client.submit("release", "cpu")
         self.run_jobs()
-        self.assertEqual((self.cc.active, self.cc.assigned["fan1"], self.cc.assigned["fan6"]), ("m", "cooler", "exhaust"))
+        self.assertEqual((self.cc.active, self.cc.assigned["fan1"], self.cc.assigned["fan3"], self.cc.assigned["fan6"]),
+                         ("m", "cooler", "intake", "exhaust"))
 
     def modes(self):
         quiet = dict(self.cc.assigned)
@@ -1188,7 +1211,7 @@ class CoolerControlRoles(unittest.TestCase):
     def test_the_restore_dialog_knows_what_restore_deletes(self):
         self.assertIsNone(self.client.state["snapshot_info"])
         self.cc.proposal = self.silent_cpu()
-        self.client.submit("preset", "Silent", "Performance")
+        self.client.submit("preset", {"cpu": "Silent", "fan3": "Silent", "fan5": "Silent"})   # one run
         info = self.run_jobs()["snapshot_info"]
         self.assertAlmostEqual(info.pop("taken"), time.time(), delta=60)
         self.assertEqual(info, {"profiles": 1, "functions": 1, "sensors": 1, "modes": 1})
@@ -1202,7 +1225,7 @@ class CoolerControlRoles(unittest.TestCase):
 
     def test_an_edit_under_a_thermal_rgb_mode_is_saved_into_it(self):
         self.cc.proposal = self.silent_cpu()
-        self.client.submit("preset", "Silent", "Performance")
+        self.client.submit("preset", {"cpu": "Silent", "fan3": "Silent", "fan5": "Silent"})   # one run
         self.client.submit("apply", "fan3", [[(40.0, 40), (72.0, 100)], [(45.0, 40), (72.0, 100)]], None, "Intake")
         self.run_jobs()
         self.assertEqual(self.cc.modes[0]["settings"]["fan3"], self.cc.assigned["fan3"])

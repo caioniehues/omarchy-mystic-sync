@@ -12,7 +12,8 @@ Machine: MSI B650 GAMING PLUS WIFI (MS-7E26), Ryzen 5 7600X, Sapphire RX 7800 XT
   Pro); fan3 System #1, the 3 side intake fans from an MSI MAG CoreLiquid M360 kit (one rpm); fan4 System #2 is empty
   (CoolerControl "Unmanaged", so the firmware drives it, `pwm4_enable` 2; in no engine role, so no fan and no stall);
   fan5 System #3, the 3 bottom intake Nox Hummer Easy Link Lite (3-pin, one rpm), header in **DC** mode; fan6
-  System #4, the third H-Fan Pro, exhaust. Before: the cooler's own fans on fan1/fan2, the 3 H-Fan Pro as exhaust on
+  System #4, the third H-Fan Pro, exhaust, in line behind the cooler (push-pull-push), so it runs the cooler's curve
+  (engine role `cpu` with fan1 and fan2). Before: the cooler's own fans on fan1/fan2, the 3 H-Fan Pro as exhaust on
   fan4-6, and the Easy Link Lite fans on the GPU's fan header, following the card, not CoolerControl.
 - CoolerControl 5.1.1 (`coolercontrold`, API 127.0.0.1:11987, login CCAdmin / default password, change it).
   The panel writes through the API with a write-access token (`~/.config/caio.thermal-rgb/coolercontrol-token`).
@@ -20,7 +21,8 @@ Machine: MSI B650 GAMING PLUS WIFI (MS-7E26), Ryzen 5 7600X, Sapphire RX 7800 XT
     (Performance)", Tctl `[30,40] [50,70] [65,100]`; fan3 → "Case Airflow (Performance)", Mix Max of a Tctl and a
     GPU-junction part, both `[40,40] [60,80] [72,100]`; fan4-6 → "Case Exhaust (Performance)", that minus 15 %.
     Function "Auto Fan (Performance)": deviance 1 °C, response 1 s, only downward. After the layout change the
-    snapshot was edited to match: fan5 → "Case Airflow (Performance)", fan4 → "Unmanaged".
+    snapshot was edited to match: fan5 → "Case Airflow (Performance)", fan4 → "Unmanaged", and (push-pull-push)
+    fan6 → "CPU Cooler (Performance)".
   - Generated presets come from `resources/auto_profiles.toml` in the daemon (tag 5.1.1); Silent smooths the CPU
     cooler through an `Auto EMA temp1 8s` custom sensor.
   - Older profiles `p_cpu_cooler`, `p_case_cpu`, `p_case_gpu`, `p_intake` and function `fn_smooth` still exist but
@@ -78,9 +80,12 @@ Machine: MSI B650 GAMING PLUS WIFI (MS-7E26), Ryzen 5 7600X, Sapphire RX 7800 XT
   `calibrations-pwm.json`) are in the folder above.
 
 ### State left at the end of the 2026-12-04 session
-- Active Mode **Thermal RGB · CPU Balanced · Case Balanced**, regenerated after calibration (`(Balanced, Calibrated)`
-  profiles); the four older Thermal RGB Modes were deleted. After the layout change fan5 moved to "Case Airflow
-  (Balanced, Calibrated)" and fan4 to "Unmanaged", saved into that Mode.
+- Active Mode **Thermal RGB · CPU Balanced · Intake Balanced** (2026-12-04, evening): the first per-row preset, which
+  moved fan6 onto "CPU Cooler (Balanced, Calibrated)" (a dry `POST /profiles/generate` first: it reused every profile
+  and made nothing new). Before it, **Thermal RGB · CPU Balanced · Case Balanced**, regenerated after calibration
+  (`(Balanced, Calibrated)` profiles), with fan5 moved to "Case Airflow (Balanced, Calibrated)" and fan4 to
+  "Unmanaged" after the layout change; that Mode still holds fan6 on "Case Exhaust". The four older Thermal RGB Modes
+  were deleted.
 - CPU smoothing was set to 4 s by mistake, then back to the preset's 8 s; the unused `Auto EMA temp1 4s` sensor
   remains.
 - `~/.local/state/caio.thermal-rgb/cc-snapshot.json` exists: Restore (`r` in the wide view) returns to the

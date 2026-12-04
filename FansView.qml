@@ -83,29 +83,26 @@ Column {
           text: view.strings.t("fans.presets")
           value: view.widget.modeName === "" ? view.strings.t("fans.no_mode") : view.widget.modeName.replace("Thermal RGB · ", "")
         }
-        PlainText {
-          color: Qt.darker(view.widget.popupText, 1.4)
-          text: view.strings.t("role.cpu")
-        }
-        ChoiceGrid {
-          strings: view.strings
-          columns: 3
-          values: view.widget.presetNames
-          labelPrefix: "preset."
-          current: view.widget.activePresets.cpu
-          onPicked: function(v) { if (view.widget.canEdit) view.widget.askPreset(v, view.widget.activePresets.case || v) }
-        }
-        PlainText {
-          color: Qt.darker(view.widget.popupText, 1.4)
-          text: view.strings.t("fans.case")
-        }
-        ChoiceGrid {
-          strings: view.strings
-          columns: 3
-          values: view.widget.presetNames
-          labelPrefix: "preset."
-          current: view.widget.activePresets.case
-          onPicked: function(v) { if (view.widget.canEdit) view.widget.askPreset(view.widget.activePresets.cpu || v, v) }
+        Repeater {             // a row per PRESET_GROUPS entry: the cooler line, then each intake header
+          model: Object.keys(view.widget.presets)
+          Column {
+            id: presetRow
+            required property string modelData
+            width: parent.width
+            spacing: Style.space(8)
+            PlainText {
+              color: Qt.darker(view.widget.popupText, 1.4)
+              text: view.widget.presetRowLabel(presetRow.modelData)
+            }
+            ChoiceGrid {
+              strings: view.strings
+              columns: 3
+              values: view.widget.presetNames
+              labelPrefix: "preset."
+              current: view.widget.presets[presetRow.modelData] ? view.widget.presets[presetRow.modelData].preset : ""
+              onPicked: function(v) { if (view.widget.canEdit) view.widget.askPreset(presetRow.modelData, v) }
+            }
+          }
         }
         ToggleRow {
           label: view.strings.t("fans.palette_per_preset")
@@ -199,7 +196,7 @@ Column {
       }
       ChoiceGrid {
         strings: view.strings
-        columns: 3
+        columns: view.widget.roleNames.length
         values: view.widget.roleNames
         labelPrefix: "role."
         current: view.widget.tuneRole
@@ -247,13 +244,6 @@ Column {
         active: view.widget.canEdit
         onStepped: function(dir, big) { view.widget.stepSmoothing(dir) }
       }
-      StepRow {
-        visible: view.widget.tuneRole === "exhaust"
-        label: view.strings.t("tune.pressure")
-        value: view.widget.pressureLabel(view.widget.pressureNow)
-        active: view.widget.canEdit
-        onStepped: function(dir, big) { view.widget.stepPressure(dir, big) }
-      }
       PlainText {
         width: parent.width
         wrapMode: Text.WordWrap
@@ -275,7 +265,7 @@ Column {
           text: view.strings.t("cards.discard")
           iconText: "󰑐"
           foreground: view.widget.popupText
-          onClicked: view.widget.tuneDraft = ({ fields: {}, smoothing: undefined, pressure: undefined })
+          onClicked: view.widget.tuneDraft = ({ fields: {}, smoothing: undefined })
         }
       }
 
