@@ -99,7 +99,7 @@ Column {
               columns: 3
               values: view.widget.presetNames
               labelPrefix: "preset."
-              current: view.widget.presets[presetRow.modelData] ? view.widget.presets[presetRow.modelData].preset : ""
+              current: (view.widget.presets[presetRow.modelData] || {}).preset || ""
               onPicked: function(v) { if (view.widget.canEdit) view.widget.askPreset(presetRow.modelData, v) }
             }
           }

@@ -659,7 +659,7 @@ class Roles(unittest.TestCase):
                                                     "duty_maximum": 100, "step_size_min_decreasing": 0, "step_size_max_decreasing": 0,
                                                     "bypass_min_at_extremes": False})
         self.assertEqual((list(roles), roles["cpu"]["smoothing"], roles["intake"]["range"]), (["cpu", "intake"], 0, [40.0, 100.0]))
-        self.assertNotIn("offset", roles["cpu"])   # only Pressure read it
+        self.assertNotIn("offset", roles["cpu"])   # its one reader, Pressure, went with the exhaust role
 
     def plan(self, role, fields, smoothing=None):
         profiles = {p["uid"]: p for p in self.cfg["profiles"]}
@@ -1060,6 +1060,8 @@ class CoolerControlRoles(unittest.TestCase):
              "key_temps": temps, "global_preset": "Performance"}])
         self.assertEqual((self.cc.assigned["fan1"], self.cc.assigned["fan6"], self.cc.assigned["fan3"], list(self.cc.sensors),
                           self.cc.active), ("p1", "p1", "intake", ["Auto EMA temp1 8s"], "mode0"))
+        puts = [p for m, p, b in self.cc.requests if m == "PUT" and p.startswith("/devices/")]
+        self.assertEqual(puts, [f"/devices/board/settings/{f}/profile" for f in ("fan1", "fan2", "fan6")])   # intake already ran it
         self.cc.proposal = self.run_of(*[(f, "cooler") for f in ("fan1", "fan2", "fan6")], ("fan3", "intake"), ("fan5", "intake"))
         self.client.submit("preset", {"cpu": "Performance", "fan3": "Performance", "fan5": "Performance"})
         self.assertEqual(self.run_jobs()["mode"], "Thermal RGB · CPU Performance · Intake Performance")

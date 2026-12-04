@@ -48,10 +48,10 @@ ROLES = {"cpu": ("fan1", "fan2", "fan6"), "intake": ("fan3", "fan5")}
 ROLE_KINDS = {"cpu": "CpuCooler", "intake": "CaseIntake"}
 ROLE_LABELS = {"cpu": "CPU cooler", "intake": "Intake"}   # in copied profile names
 PRESETS = ("Silent", "Balanced", "Performance")
-# What one FAN PRESETS row sets: the cooler line together, each intake header alone. GENERATED is the name the generator
-# gives a kind's profile, "CPU Cooler (Balanced, Calibrated)" (profile_generation/mod.rs, profile_name, tag 5.1.1).
+# What one FAN PRESETS row sets: the cooler line together, each intake header alone. GENERATED_NAMES is the name the
+# generator gives a kind's profile, "CPU Cooler (Balanced, Calibrated)" (profile_generation/mod.rs, profile_name, 5.1.1).
 PRESET_GROUPS = {"cpu": ROLES["cpu"], **{fan: (fan,) for fan in ROLES["intake"]}}
-GENERATED = {"cpu": "CPU Cooler", "intake": "Case Airflow"}
+GENERATED_NAMES = {"cpu": "CPU Cooler", "intake": "Case Airflow"}
 # The Function fields a role's tuning sets: (type, lowest, highest); bool fields have no range.
 TUNE_FIELDS = {"response_delay": (int, 0, 60), "deviance": (float, 0, 10), "only_downward": (bool,),
                "duty_maximum": (int, 1, 100), "step_size_min_decreasing": (int, 0, 100),
@@ -275,7 +275,7 @@ def resolve_chains(config, cpu_model=None):
             return [g for m in p.get("member_profile_uids", []) for g in graphs(m, depth + 1)]
         return []
 
-    def mix(uid, depth=0):   # the mix function under an overlay too: Exhaust offsets Intake, which mixes its parts
+    def mix(uid, depth=0):   # the mix function under an overlay too: an Overlay offsets a Mix, which mixes its parts
         p = profiles.get(uid, {})
         if p.get("p_type") == "Mix":
             return p.get("mix_function_type")
@@ -367,7 +367,7 @@ def preset_status(chains):
     out = {}
     for group, fans in PRESET_GROUPS.items():
         role = role_of(fans[0])
-        pattern = re.escape(GENERATED[role]) + r" \((Silent|Balanced|Performance)(?:, Calibrated)?\)"
+        pattern = re.escape(GENERATED_NAMES[role]) + rf" \(({'|'.join(PRESETS)})(?:, Calibrated)?\)"
         found = {m.group(1) if (m := re.fullmatch(pattern, chains.get(fan, {}).get("profile", ""))) else "" for fan in fans}
         out[group] = {"role": role, "fans": list(fans), "preset": found.pop() if len(found) == 1 else ""}
     return out
