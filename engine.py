@@ -88,6 +88,9 @@ GPU_CRIT = 110.0  # junction, for a card that doesn't report temp2_crit (this on
 
 # Built-in stop lists (kept as lists for compatibility); blend spaces are in PALETTE_SPACES.
 PALETTES = {
+    # The hue circle from blue to red, eased (smoothstep) at both ends: colour shows small changes near the middle.
+    "hue": [(0.0, (0, 0, 255)), (0.167, (0, 76, 255)), (0.333, (0, 255, 246)), (0.5, (0, 255, 0)),
+            (0.667, (246, 255, 0)), (0.833, (255, 76, 0)), (1.0, (255, 0, 0))],
     "thermal": [(0.0, (0, 90, 255)), (0.35, (0, 220, 200)), (0.55, (0, 255, 60)),
                 (0.75, (255, 200, 0)), (0.88, (255, 90, 0)), (1.0, (255, 0, 0))],
     "ice-fire": [(0.0, (0, 160, 255)), (0.5, (170, 0, 255)), (1.0, (255, 0, 30))],
@@ -96,9 +99,9 @@ PALETTES = {
     "violet": [(0.0, (0, 0, 255)), (0.3, (90, 0, 255)), (0.6, (180, 0, 255)), (0.85, (255, 0, 255)),
                (0.9, (255, 0, 0)), (1.0, (255, 0, 0))],
 }
-PALETTE_SPACES = {"thermal": "oklch", "ice-fire": "oklch", "traffic": "oklch", "violet": "rgb", "omarchy": "oklch"}
+PALETTE_SPACES = {"hue": "hsv", "thermal": "oklch", "ice-fire": "oklch", "traffic": "oklch", "violet": "rgb", "omarchy": "oklch"}
 DEFAULT_THEME_STOPS = [(0.0, (51, 204, 255)), (0.6, (196, 163, 90)), (1.0, (255, 68, 68))]
-BUILTIN_NAMES = ("hue", "omarchy", *PALETTES.keys())
+BUILTIN_NAMES = ("hue", "omarchy", *(name for name in PALETTES if name != "hue"))
 
 DEFAULT_CONFIG = {
     "enabled": True,
@@ -944,11 +947,6 @@ def interp(points, t):
     return points[-1][1]
 
 
-def colour(x):
-    """0 -> blue, 1 -> red, along the hue circle with smoothstep easing."""
-    s = x * x * (3 - 2 * x)
-    return tuple(round(c * 255) for c in colorsys.hsv_to_rgb((1 - s) * 2 / 3, 1, 1))
-
 
 # ---- colour spaces (sRGB, HSV, OKLCH) ----
 
@@ -1031,15 +1029,13 @@ def palette_colour(stops, x, space="rgb"):
 
 def paint(x, cfg, palette_name=None, theme_stops=None):
     name = cfg["palette"] if palette_name is None else palette_name
-    if name == "hue":
-        return colour(x)
     if name == "omarchy":
         return palette_colour(theme_stops or DEFAULT_THEME_STOPS, x, "oklch")
     custom = cfg["palettes"].get(name)
     if custom is not None:
         return palette_colour(custom["stops"], x, custom["space"])
-    stops = PALETTES.get(name)
-    return colour(x) if stops is None else palette_colour(stops, x, PALETTE_SPACES.get(name, "rgb"))
+    name = name if name in PALETTES else "hue"
+    return palette_colour(PALETTES[name], x, PALETTE_SPACES.get(name, "rgb"))
 
 
 def led_colour(source, x, cfg, palette, theme_stops):
@@ -1135,11 +1131,9 @@ def parse_hex(h):
 
 def palettes_for_status(cfg, theme_stops=None):
     """Every palette as {"space": ..., "stops": [[position, "#rrggbb"], ...]} for the popup."""
-    out = {
-        "hue": {"space": "hsv", "stops": [[round(i / 6, 3), hexcolour(colour(i / 6))] for i in range(7)]},
-        "omarchy": {"space": "oklch", "stops": [[p, hexcolour(c)] for p, c in (theme_stops or DEFAULT_THEME_STOPS)]},
-    }
-    for name, st in PALETTES.items():
+    out = {}
+    for name in BUILTIN_NAMES:
+        st = (theme_stops or DEFAULT_THEME_STOPS) if name == "omarchy" else PALETTES[name]
         out[name] = {"space": PALETTE_SPACES.get(name, "rgb"), "stops": [[p, hexcolour(c)] for p, c in st]}
     for name, entry in cfg["palettes"].items():
         out[name] = {"space": entry["space"], "stops": [[p, hexcolour(c)] for p, c in entry["stops"]]}

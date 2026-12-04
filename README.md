@@ -208,6 +208,7 @@ omarchy plugin validate "$PWD"
 mkdir -p /tmp/qs-import && ln -sfn "$OMARCHY_PATH/shell" /tmp/qs-import/qs
 /usr/lib/qt6/bin/qmllint -I /tmp/qs-import Panel.qml Service.qml   # qmllint is not on PATH
 node tests/js/curve.test.js                   # Curve.js, the curve-editing rules
+node tests/js/colour.test.js                  # Colour.js, the panel's previews, against engine.py
 ```
 
 qmllint's remaining warnings are `Style.font.*`, `Style.bar`, `Commons.Color.popups`
@@ -219,7 +220,7 @@ handler (an `onPaint` with a helper `function`, or a `forEach(function …)`), a
 everything after it. Keep loops and helpers at component level, and check that a
 mistake planted at the end of the file is reported.
 
-CI (`.github/workflows/tests.yml`) runs the unit tests and the Curve.js tests.
+CI (`.github/workflows/tests.yml`) runs the unit tests and both Node tests.
 
 ## History
 

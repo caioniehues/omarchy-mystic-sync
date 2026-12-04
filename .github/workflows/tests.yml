@@ -9,3 +9,5 @@ jobs:
         run: python3 -I -m unittest discover -s tests
       - name: Curve.js tests
         run: node tests/js/curve.test.js
+      - name: Colour.js against engine.py
+        run: node tests/js/colour.test.js

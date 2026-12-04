@@ -5,6 +5,7 @@ import QtQuick.Controls
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
+import "Colour.js" as Colour
 import "Curve.js" as Curve
 
 // Thermal RGB: the bar icon shows the hottest temperature in the live case colour; the panel shows the readings and
@@ -379,88 +380,7 @@ Panel {
   readonly property real cardWidth: (scrollArea.availableWidth - 2 * cardGap) / 3
 
   // ---- colour math (mirrors engine.py: rgb, hsv, oklch) ----
-  function hex(r, g, b) {
-    return "#" + [r, g, b].map(function(v) { return ("0" + Math.max(0, Math.min(255, Math.round(v))).toString(16)).slice(-2) }).join("")
-  }
-  function parseRgb(h) {
-    return [parseInt(h.substr(1, 2), 16), parseInt(h.substr(3, 2), 16), parseInt(h.substr(5, 2), 16)]
-  }
-  function rgbToHsv(r, g, b) {
-    r /= 255; g /= 255; b /= 255
-    var mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn, h = 0
-    if (d > 1e-6) {
-      if (mx === r) h = ((g - b) / d + (g < b ? 6 : 0)) / 6
-      else if (mx === g) h = ((b - r) / d + 2) / 6
-      else h = ((r - g) / d + 4) / 6
-    }
-    return [h, mx === 0 ? 0 : d / mx, mx]
-  }
-  function hsvToRgb(h, s, v) {
-    h = ((h % 1) + 1) % 1
-    var i = Math.floor(h * 6), f = h * 6 - i, p = v * (1 - s), q = v * (1 - f * s), t = v * (1 - (1 - f) * s)
-    var m = [[v, t, p], [q, v, p], [p, v, t], [p, q, v], [t, p, v], [v, p, q]][i % 6]
-    return [Math.round(m[0] * 255), Math.round(m[1] * 255), Math.round(m[2] * 255)]
-  }
-  function srgbToLin(c) { c /= 255; return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4) }
-  function linToSrgb(c) {
-    c = Math.max(0, Math.min(1, c))
-    return Math.max(0, Math.min(255, Math.round((c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055) * 255)))
-  }
-  function cbrt(x) { return x < 0 ? -Math.pow(-x, 1 / 3) : Math.pow(x, 1 / 3) }
-  function rgbToOklab(c) {
-    var r = srgbToLin(c[0]), g = srgbToLin(c[1]), b = srgbToLin(c[2])
-    var l = cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
-    var m = cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
-    var s = cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
-    return [0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
-            1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
-            0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s]
-  }
-  function oklabToRgb(L, a, b) {
-    var l = Math.pow(L + 0.3963377774 * a + 0.2158037573 * b, 3)
-    var m = Math.pow(L - 0.1055613458 * a - 0.0638541728 * b, 3)
-    var s = Math.pow(L - 0.0894841775 * a - 1.2914855480 * b, 3)
-    return [linToSrgb(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s),
-            linToSrgb(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s),
-            linToSrgb(-0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s)]
-  }
-  function lerpAngle(h0, h1, f, period) {
-    var d = ((h1 - h0 + period / 2) % period + period) % period - period / 2
-    return ((h0 + d * f) % period + period) % period
-  }
-  function blendRgb(c0, c1, f, space) {
-    if (f <= 0) return c0
-    if (f >= 1) return c1
-    if (space === "hsv") {
-      const a = rgbToHsv(c0[0], c0[1], c0[2]), b = rgbToHsv(c1[0], c1[1], c1[2])
-      if (a[1] < 1e-4) a[0] = b[0]; else if (b[1] < 1e-4) b[0] = a[0]
-      return hsvToRgb(lerpAngle(a[0], b[0], f, 1), a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f)
-    }
-    if (space === "oklch") {
-      const la = rgbToOklab(c0), lb = rgbToOklab(c1)
-      const ca = Math.sqrt(la[1] * la[1] + la[2] * la[2]), cb = Math.sqrt(lb[1] * lb[1] + lb[2] * lb[2])
-      let ha = Math.atan2(la[2], la[1]), hb = Math.atan2(lb[2], lb[1])
-      if (ca < 1e-4) ha = hb; else if (cb < 1e-4) hb = ha
-      const L = la[0] + (lb[0] - la[0]) * f, C = ca + (cb - ca) * f, h = lerpAngle(ha, hb, f, 2 * Math.PI)
-      return oklabToRgb(L, C * Math.cos(h), C * Math.sin(h))
-    }
-    return [c0[0] + (c1[0] - c0[0]) * f, c0[1] + (c1[1] - c0[1]) * f, c0[2] + (c1[2] - c0[2]) * f]
-  }
-  function sample(pal, t) {
-    var stops = Array.isArray(pal) ? pal : (pal && pal.stops ? pal.stops : null)
-    var space = pal && pal.space ? pal.space : "rgb"
-    if (!stops || !stops.length) return "#000000"
-    t = Math.max(0, Math.min(1, t))
-    for (let i = 1; i < stops.length; i++) {
-      if (t <= stops[i][0]) {
-        const a = stops[i - 1], b = stops[i], f = b[0] === a[0] ? 0 : (t - a[0]) / (b[0] - a[0])
-        const rgb = blendRgb(parseRgb(a[1]), parseRgb(b[1]), f, space)
-        return hex(rgb[0], rgb[1], rgb[2])
-      }
-    }
-    return stops[stops.length - 1][1]
-  }
-  function paletteAt(x) { return sample(palettes[service ? service.casePalette : "hue"], x) }
+  function paletteAt(x) { return Colour.sample(palettes[service ? service.casePalette : "hue"], x) }
 
   // ---- popup navigation & composer state ----
   property string activeTab: "overview"   // "overview" | "compose" | "setup"
@@ -473,8 +393,8 @@ Panel {
   readonly property bool cMiddle: cSel > 0 && cSel < cStops.length - 1
   readonly property var cHsv: {
     if (cSel >= 0 && cSel < cStops.length && cStops[cSel]) {
-      const rgb = parseRgb(cStops[cSel][1])
-      return rgbToHsv(rgb[0], rgb[1], rgb[2])
+      const rgb = Colour.parseRgb(cStops[cSel][1])
+      return Colour.rgbToHsv(rgb[0], rgb[1], rgb[2])
     }
     return [0, 1, 1]
   }
@@ -531,8 +451,8 @@ Panel {
   }
   function setHsv(h, s, v) {
     if (cSel < 0 || !cStops[cSel]) return
-    var rgb = hsvToRgb(h, s, v)
-    editStop(cSel, cStops[cSel][0], hex(rgb[0], rgb[1], rgb[2]))
+    var rgb = Colour.hsvToRgb(h, s, v)
+    editStop(cSel, cStops[cSel][0], Colour.hex(rgb[0], rgb[1], rgb[2]))
   }
   function addStopAt(pos) {
     if (cStops.length >= 8) return
@@ -541,7 +461,7 @@ Panel {
     for (let k = 1; k < cStops.length; k++) {
       if (p < cStops[k][0]) { idx = k; break }
     }
-    var col = sample({ space: cSpace, stops: cStops }, p)
+    var col = Colour.sample({ space: cSpace, stops: cStops }, p)
     var next = cStops.slice()
     next.splice(idx, 0, [p, col])
     cStops = next
@@ -644,12 +564,9 @@ Panel {
       anchors.left: parent.left
       anchors.verticalCenter: parent.verticalCenter
       spacing: Style.space(6)
-      Text {
+      PlainText {
         anchors.verticalCenter: parent.verticalCenter
-        textFormat: Text.PlainText
         color: Qt.darker(root.popupText, 1.4)
-        font.family: Style.font.family
-        font.pixelSize: Style.font.caption
         text: sectionHeader.icon
       }
       PanelSectionHeader {
@@ -665,12 +582,9 @@ Panel {
       anchors.right: parent.right
       anchors.verticalCenter: parent.verticalCenter
       spacing: Style.space(8)
-      Text {
+      PlainText {
         visible: sectionHeader.value !== ""
-        textFormat: Text.PlainText
         color: Qt.darker(root.popupText, 1.4)
-        font.family: Style.font.family
-        font.pixelSize: Style.font.caption
         font.bold: true
         text: sectionHeader.value
       }
@@ -686,15 +600,12 @@ Panel {
     signal stepped(int dir, bool big)
     width: parent.width
     height: Math.max(stepLabel.implicitHeight, stepButtons.implicitHeight)
-    Text {
+    PlainText {
       id: stepLabel
       anchors.left: parent.left
       anchors.verticalCenter: parent.verticalCenter
       width: parent.width - stepButtons.width - Style.space(6)
       elide: Text.ElideRight
-      textFormat: Text.PlainText
-      color: root.popupText
-      font.family: Style.font.family
       font.pixelSize: Style.font.bodySmall
       text: stepRow.label
     }
@@ -710,14 +621,11 @@ Panel {
         onClicked: stepRow.stepped(-1, false)
         onRightClicked: stepRow.stepped(-1, true)
       }
-      Text {
+      PlainText {
         anchors.verticalCenter: parent.verticalCenter
         width: Style.space(84)
         horizontalAlignment: Text.AlignHCenter
         elide: Text.ElideRight
-        textFormat: Text.PlainText
-        color: root.popupText
-        font.family: Style.font.family
         font.pixelSize: Style.font.bodySmall
         font.bold: true
         text: stepRow.value
@@ -741,15 +649,12 @@ Panel {
     signal flipped(bool to)
     width: parent.width
     height: Math.max(toggleLabel.implicitHeight, toggleSwitch.implicitHeight)
-    Text {
+    PlainText {
       id: toggleLabel
       anchors.left: parent.left
       anchors.verticalCenter: parent.verticalCenter
       width: parent.width - toggleSwitch.width - Style.space(6)
       elide: Text.ElideRight
-      textFormat: Text.PlainText
-      color: root.popupText
-      font.family: Style.font.family
       font.pixelSize: Style.font.bodySmall
       text: toggleRow.label
     }
@@ -764,6 +669,36 @@ Panel {
   }
 
   // Equal-width choices, as omarchy.monitor's scale and refresh rate grids.
+  // One of the composer's hue, saturation and value rows: its label, then a slider over 0..range for a 0..1 value.
+  component HsvSlider: Row {
+    id: hsvRow
+    property string label
+    property int range: 100
+    property real value
+    signal moved(real v)
+    spacing: Style.space(8)
+    PlainText {
+      width: Style.space(22)
+      anchors.verticalCenter: parent.verticalCenter
+      font.pixelSize: Style.font.bodySmall
+      text: hsvRow.label
+    }
+    PanelSlider {
+      width: hsvRow.width - Style.space(30)
+      height: Style.space(24)
+      bar: root.bar
+      trackColor: root.sliderTrackColor
+      fillColor: root.popupText
+      knobColor: root.popupText
+      minimum: 0
+      maximum: hsvRow.range
+      step: 1
+      integer: true
+      value: Math.round(hsvRow.value * hsvRow.range)
+      onMoved: function(v) { hsvRow.moved(v / hsvRow.range) }
+    }
+  }
+
   component ChoiceGrid: Grid {
     id: choices
     property var values: []
@@ -905,25 +840,18 @@ Panel {
       onReleased: { chart.dragGraph = -1; chart.dragPoint = -1 }
       onCanceled: { chart.dragGraph = -1; chart.dragPoint = -1 }
     }
-    Text {
+    PlainText {
       anchors.left: parent.left
       anchors.top: parent.top
       anchors.margins: Style.space(3)
-      textFormat: Text.PlainText
       color: Qt.darker(root.popupText, 1.6)
-      font.family: Style.font.family
-      font.pixelSize: Style.font.caption
       text: strings.t("cards.axis")
     }
-    Text {   // an overlay's offset, which the drawn curves don't include
+    PlainText {   // an overlay's offset, which the drawn curves don't include
       visible: chart.offset !== null && chart.offset !== undefined
       anchors.right: parent.right
       anchors.top: parent.top
       anchors.margins: Style.space(3)
-      textFormat: Text.PlainText
-      color: root.popupText
-      font.family: Style.font.family
-      font.pixelSize: Style.font.caption
       font.bold: true
       text: !visible ? "" : chart.offset.length === 1
         ? strings.t("cards.offset").arg(Commons.I18n.formatNumber(chart.offset[0][1]))
@@ -941,13 +869,9 @@ Panel {
       color: Commons.Color.popups.background
       border.width: 1
       border.color: Commons.Color.accent
-      Text {
+      PlainText {
         id: tipText
         anchors.centerIn: parent
-        textFormat: Text.PlainText
-        color: root.popupText
-        font.family: Style.font.family
-        font.pixelSize: Style.font.caption
         font.bold: true
         text: parent.pt ? strings.t("cards.point").arg(Commons.I18n.formatNumber(parent.pt[0]))
           .arg(Commons.I18n.formatNumber(parent.pt[1])) : ""
@@ -990,26 +914,20 @@ Panel {
       Item {
         width: parent.width
         height: Math.max(nameText.implicitHeight, dutyText.implicitHeight)
-        Text {
+        PlainText {
           id: nameText
           anchors.left: parent.left
           anchors.verticalCenter: parent.verticalCenter
           width: parent.width - dutyText.implicitWidth - Style.space(6)
           elide: Text.ElideRight
-          textFormat: Text.PlainText
-          color: root.popupText
-          font.family: Style.font.family
           font.pixelSize: Style.font.bodySmall
           font.bold: true
           text: card.fan.label
         }
-        Text {
+        PlainText {
           id: dutyText
           anchors.right: parent.right
           anchors.verticalCenter: parent.verticalCenter
-          textFormat: Text.PlainText
-          color: root.popupText
-          font.family: Style.font.family
           font.pixelSize: Style.font.subtitle
           font.bold: true
           text: card.fan.duty === null ? "--"
@@ -1030,26 +948,20 @@ Panel {
         }
       }
 
-      Text {
+      PlainText {
         width: parent.width
         elide: Text.ElideRight
-        textFormat: Text.PlainText
         color: card.dim
-        font.family: Style.font.family
-        font.pixelSize: Style.font.caption
         readonly property string rpm: Commons.I18n.formatNumber(card.fan.rpm === null ? 0 : card.fan.rpm)
         text: card.fan.target === undefined || card.fan.target === null ? strings.t("cards.rpm").arg(rpm)
           : strings.t("cards.rpm_target").arg(rpm).arg(Commons.I18n.formatNumber(card.fan.target))
       }
 
-      Text {
+      PlainText {
         width: parent.width
         wrapMode: Text.WordWrap
-        textFormat: Text.PlainText
         color: card.fan.stalled ? button.activeColor : card.fan.lagging || card.fan.held !== undefined ? Commons.Color.warning
           : card.isEdited || root.cc.identify === card.fan.channel ? Commons.Color.accent : card.dim
-        font.family: Style.font.family
-        font.pixelSize: Style.font.caption
         font.bold: card.fan.stalled === true || card.fan.lagging === true || card.fan.held !== undefined || card.isEdited
         text: card.fan.stalled ? strings.t("popup.fan.stalled")
           : card.fan.held !== undefined ? strings.t("cards.held").arg(Commons.I18n.formatNumber(card.fan.held))
@@ -1059,14 +971,11 @@ Panel {
           : card.firmware ? strings.t("cards.firmware") : card.fan.profile
       }
 
-      Text {
+      PlainText {
         visible: !card.firmware && card.fan.shared_with.length > 0
         width: parent.width
         wrapMode: Text.WordWrap
-        textFormat: Text.PlainText
         color: card.dim
-        font.family: Style.font.family
-        font.pixelSize: Style.font.caption
         text: visible ? strings.t("cards.shared").arg(card.fan.shared_with.join(", ")) : ""
       }
 
@@ -1109,15 +1018,12 @@ Panel {
         visible: !card.firmware && card.draft !== null && card.draft.offset !== null && card.draft.offset.length === 1
         width: parent.width
         height: offsetRow.implicitHeight
-        Text {
+        PlainText {
           anchors.left: parent.left
           anchors.verticalCenter: parent.verticalCenter
           width: parent.width - offsetRow.width - Style.space(6)
           elide: Text.ElideRight
-          textFormat: Text.PlainText
           color: card.dim
-          font.family: Style.font.family
-          font.pixelSize: Style.font.caption
           text: strings.t("cards.offset_label")
         }
         Row {
@@ -1132,13 +1038,10 @@ Panel {
             onClicked: root.stepOffset(card.fan, -1)
             onRightClicked: root.stepOffset(card.fan, -5)
           }
-          Text {
+          PlainText {
             anchors.verticalCenter: parent.verticalCenter
             width: Style.space(44)
             horizontalAlignment: Text.AlignHCenter
-            textFormat: Text.PlainText
-            color: root.popupText
-            font.family: Style.font.family
             font.pixelSize: Style.font.bodySmall
             font.bold: true
             text: card.draft && card.draft.offset && card.draft.offset.length === 1
@@ -1326,11 +1229,9 @@ Panel {
           foreground: root.popupText
           fontFamily: Style.font.family
           iconComponent: Component {
-            Text {
-              textFormat: Text.PlainText
+            PlainText {
               text: "󰈐"
               color: root.ink
-              font.family: Style.font.family
               font.pixelSize: Style.font.display
             }
           }
@@ -1356,13 +1257,10 @@ Panel {
           }
         }
 
-        Text {
+        PlainText {
           visible: root.service !== null && root.service.paused
           width: parent.width
           wrapMode: Text.WordWrap
-          textFormat: Text.PlainText
-          color: root.popupText
-          font.family: Style.font.family
           font.pixelSize: Style.font.bodySmall
           text: root.service ? strings.t("hero.paused")
             .arg(strings.t("paused.board." + root.service.restBoard))
@@ -1386,16 +1284,13 @@ Panel {
         }
       }
 
-      Text {                   // the keys, as jonasbove.devices lists its own under the list
+      PlainText {                   // the keys, as jonasbove.devices lists its own under the list
         id: keyHint
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         horizontalAlignment: Text.AlignHCenter
-        textFormat: Text.PlainText
         color: Qt.darker(root.popupText, 1.8)
-        font.family: Style.font.family
-        font.pixelSize: Style.font.caption
         text: strings.t(root.expanded ? "panel.keys_wide" : "panel.keys")
       }
 
@@ -1419,37 +1314,27 @@ Panel {
             visible: root.expanded && (root.cc.auth !== "ok" || root.cc.error !== "" || root.planError !== "" || root.cc.snapshot)
             width: parent.width
             spacing: Style.space(6)
-            Text {
+            PlainText {
               visible: root.cc.auth !== "ok"
               width: parent.width
               wrapMode: Text.WordWrap
-              textFormat: Text.PlainText
               color: root.cc.auth === "invalid" || root.cc.auth === "read-only" ? button.activeColor : Qt.darker(root.popupText, 1.4)
-              font.family: Style.font.family
-              font.pixelSize: Style.font.caption
               text: strings.t("cc.hint." + root.cc.auth)
             }
-            Text {
+            PlainText {
               visible: text !== ""
               width: parent.width
               wrapMode: Text.WordWrap
-              textFormat: Text.PlainText
               color: button.activeColor
-              font.family: Style.font.family
-              font.pixelSize: Style.font.caption
               text: root.cc.error !== "" ? root.cc.error : root.planError
             }
             Item {
               visible: root.cc.snapshot
               width: parent.width
               height: restoreWide.implicitHeight
-              Text {
+              PlainText {
                 anchors.left: parent.left
                 anchors.verticalCenter: parent.verticalCenter
-                textFormat: Text.PlainText
-                color: root.popupText
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
                 text: strings.t("cc.changed")
               }
               Button {
@@ -1487,20 +1372,13 @@ Panel {
               icon: "󰔏"
               text: strings.t("section.temperature")
               // In the colours of the graph's two lines, so the readings are its legend too.
-              Text {
-                textFormat: Text.PlainText
-                color: root.popupText
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
+              PlainText {
                 font.bold: true
                 text: strings.t("popup.cpu").arg(root.service && root.service.cpu !== null
                   ? Commons.I18n.formatNumber(root.service.cpu, 1) : "--")
               }
-              Text {
-                textFormat: Text.PlainText
+              PlainText {
                 color: Commons.Color.warning
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
                 font.bold: true
                 text: strings.t("popup.gpu").arg(root.service && root.service.gpu !== null
                   ? Commons.I18n.formatNumber(root.service.gpu, 1) : "--")
@@ -1605,11 +1483,8 @@ Panel {
                 border.color: root.popupText
                 border.width: 1
               }
-              Text {
+              PlainText {
                 anchors.verticalCenter: parent.verticalCenter
-                textFormat: Text.PlainText
-                color: root.popupText
-                font.family: Style.font.family
                 font.pixelSize: Style.font.bodySmall
                 text: strings.t("popup.case_source").arg(strings.t("source." + (root.service ? root.service.caseSource : "fans")))
               }
@@ -1622,11 +1497,8 @@ Panel {
                 border.color: root.popupText
                 border.width: 1
               }
-              Text {
+              PlainText {
                 anchors.verticalCenter: parent.verticalCenter
-                textFormat: Text.PlainText
-                color: root.popupText
-                font.family: Style.font.family
                 font.pixelSize: Style.font.bodySmall
                 text: strings.t("popup.gpu_source").arg(strings.t("source." + (root.service ? root.service.gpuSource : "gpu-curve")))
               }
@@ -1657,18 +1529,14 @@ Panel {
                         required property int index
                         width: (Style.space(104) - Style.space(6)) / 18
                         height: Style.space(6)
-                        color: root.sample(root.palettes[chip.modelData], index / 17)
+                        color: Colour.sample(root.palettes[chip.modelData], index / 17)
                       }
                     }
                   }
-                  Text {
+                  PlainText {
                     id: chipLabel
                     anchors.horizontalCenter: parent.horizontalCenter
                     y: Style.space(10)
-                    textFormat: Text.PlainText
-                    color: root.popupText
-                    font.family: Style.font.family
-                    font.pixelSize: Style.font.caption
                     text: chip.modelData
                   }
                   MouseArea {
@@ -1756,14 +1624,12 @@ Panel {
                     color: root.subtleFill
                     Behavior on width { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
                   }
-                  Text {
+                  PlainText {
                     id: fanText
                     anchors.left: parent.left
                     anchors.leftMargin: Style.space(4)
                     anchors.verticalCenter: parent.verticalCenter
-                    textFormat: Text.PlainText
                     color: fanRow.modelData.stalled ? button.activeColor : root.popupText
-                    font.family: Style.font.family
                     font.pixelSize: Style.font.bodySmall
                     text: strings.t("popup.fan")
                       .arg(fanRow.modelData.label)
@@ -1781,13 +1647,10 @@ Panel {
                     color: "transparent"
                     border.width: 1
                     border.color: button.activeColor
-                    Text {
+                    PlainText {
                       id: stallLabel
                       anchors.centerIn: parent
-                      textFormat: Text.PlainText
                       color: button.activeColor
-                      font.family: Style.font.family
-                      font.pixelSize: Style.font.caption
                       font.bold: true
                       text: strings.t("popup.fan.stalled")
                     }
@@ -1803,13 +1666,11 @@ Panel {
               spacing: Style.space(2)
               Repeater {
                 model: root.problems
-                Text {
+                PlainText {
                   required property var modelData
                   width: parent.width
                   wrapMode: Text.WordWrap
-                  textFormat: Text.PlainText
                   color: button.activeColor
-                  font.family: Style.font.family
                   font.pixelSize: Style.font.bodySmall
                   text: modelData
                 }
@@ -1900,7 +1761,7 @@ Panel {
                     required property int index
                     width: gradBar.width / 64
                     height: parent.height
-                    color: root.sample({ space: root.cSpace, stops: root.cStops }, index / 63)
+                    color: Colour.sample({ space: root.cSpace, stops: root.cStops }, index / 63)
                   }
                 }
               }
@@ -1971,31 +1832,22 @@ Panel {
             Item {                     // the range ends, in the previewed LED's units
               width: parent.width
               height: lowEnd.implicitHeight
-              Text {
+              PlainText {
                 id: lowEnd
                 anchors.left: parent.left
-                textFormat: Text.PlainText
                 color: Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.7)
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
                 text: root.posLabel(0)
               }
-              Text {
+              PlainText {
                 anchors.right: parent.right
-                textFormat: Text.PlainText
                 color: Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.7)
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
                 text: root.posLabel(1)
               }
             }
 
-            Text {
+            PlainText {
               width: parent.width
-              textFormat: Text.PlainText
               color: Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.7)
-              font.family: Style.font.family
-              font.pixelSize: Style.font.caption
               text: strings.t("composer.hint")
             }
 
@@ -2010,11 +1862,8 @@ Panel {
               Row {
                 width: parent.width
                 spacing: Style.space(8)
-                Text {
+                PlainText {
                   anchors.verticalCenter: parent.verticalCenter
-                  textFormat: Text.PlainText
-                  color: root.popupText
-                  font.family: Style.font.family
                   font.pixelSize: Style.font.bodySmall
                   text: strings.t("composer.stop")
                     .arg(Commons.I18n.formatNumber(root.cSel + 1))
@@ -2034,83 +1883,24 @@ Panel {
               }
 
               // H / S / V sliders
-              Row {
-                spacing: Style.space(8)
-                Text {
-                  width: Style.space(22)
-                  anchors.verticalCenter: parent.verticalCenter
-                  textFormat: Text.PlainText
-                  color: root.popupText
-                  font.family: Style.font.family
-                  font.pixelSize: Style.font.bodySmall
-                  text: strings.t("composer.hue")
-                }
-                PanelSlider {
-                  width: composer.width - Style.space(30)
-                  height: Style.space(24)
-                  bar: root.bar
-                  trackColor: root.sliderTrackColor
-                  fillColor: root.popupText
-                  knobColor: root.popupText
-                  minimum: 0
-                  maximum: 360
-                  step: 1
-                  integer: true
-                  value: Math.round(root.cHsv[0] * 360)
-                  onMoved: function(v) { root.setHsv(v / 360, root.cHsv[1], root.cHsv[2]) }
-                }
+              HsvSlider {
+                width: composer.width
+                label: strings.t("composer.hue")
+                range: 360
+                value: root.cHsv[0]
+                onMoved: function(v) { root.setHsv(v, root.cHsv[1], root.cHsv[2]) }
               }
-              Row {
-                spacing: Style.space(8)
-                Text {
-                  width: Style.space(22)
-                  anchors.verticalCenter: parent.verticalCenter
-                  textFormat: Text.PlainText
-                  color: root.popupText
-                  font.family: Style.font.family
-                  font.pixelSize: Style.font.bodySmall
-                  text: strings.t("composer.sat")
-                }
-                PanelSlider {
-                  width: composer.width - Style.space(30)
-                  height: Style.space(24)
-                  bar: root.bar
-                  trackColor: root.sliderTrackColor
-                  fillColor: root.popupText
-                  knobColor: root.popupText
-                  minimum: 0
-                  maximum: 100
-                  step: 1
-                  integer: true
-                  value: Math.round(root.cHsv[1] * 100)
-                  onMoved: function(v) { root.setHsv(root.cHsv[0], v / 100, root.cHsv[2]) }
-                }
+              HsvSlider {
+                width: composer.width
+                label: strings.t("composer.sat")
+                value: root.cHsv[1]
+                onMoved: function(v) { root.setHsv(root.cHsv[0], v, root.cHsv[2]) }
               }
-              Row {
-                spacing: Style.space(8)
-                Text {
-                  width: Style.space(22)
-                  anchors.verticalCenter: parent.verticalCenter
-                  textFormat: Text.PlainText
-                  color: root.popupText
-                  font.family: Style.font.family
-                  font.pixelSize: Style.font.bodySmall
-                  text: strings.t("composer.val")
-                }
-                PanelSlider {
-                  width: composer.width - Style.space(30)
-                  height: Style.space(24)
-                  bar: root.bar
-                  trackColor: root.sliderTrackColor
-                  fillColor: root.popupText
-                  knobColor: root.popupText
-                  minimum: 0
-                  maximum: 100
-                  step: 1
-                  integer: true
-                  value: Math.round(root.cHsv[2] * 100)
-                  onMoved: function(v) { root.setHsv(root.cHsv[0], root.cHsv[1], v / 100) }
-                }
+              HsvSlider {
+                width: composer.width
+                label: strings.t("composer.val")
+                value: root.cHsv[2]
+                onMoved: function(v) { root.setHsv(root.cHsv[0], root.cHsv[1], v) }
               }
 
               Row {
@@ -2189,12 +1979,9 @@ Panel {
             Row {
               visible: root.cSeen !== null
               spacing: Style.space(8)
-              Text {
+              PlainText {
                 anchors.verticalCenter: parent.verticalCenter
-                textFormat: Text.PlainText
                 color: Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.7)
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
                 text: root.cSeen ? strings.t("composer.seen").arg(root.valueLabel(root.cSeen[0])).arg(root.valueLabel(root.cSeen[1])) : ""
               }
               Button {
@@ -2209,14 +1996,11 @@ Panel {
                 }
               }
             }
-            Text {
+            PlainText {
               visible: root.cRange === null
               width: parent.width
               wrapMode: Text.WordWrap
-              textFormat: Text.PlainText
               color: Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.7)
-              font.family: Style.font.family
-              font.pixelSize: Style.font.caption
               text: root.cUnit === "duty"
                 ? strings.t("composer.note.duty").arg(Commons.I18n.formatNumber(Math.round(root.cSpan[0])))
                     .arg(Commons.I18n.formatNumber(Math.round(root.cSpan[1])))
@@ -2260,13 +2044,11 @@ Panel {
                 onClicked: root.deletePalette()
               }
             }
-            Text {
+            PlainText {
               visible: root.cError !== ""
               width: parent.width
               wrapMode: Text.WordWrap
-              textFormat: Text.PlainText
               color: button.activeColor
-              font.family: Style.font.family
               font.pixelSize: Style.font.bodySmall
               text: root.cError
             }
@@ -2359,13 +2141,10 @@ Panel {
               current: root.service ? root.service.restGpu : ""
               onPicked: function(v) { root.saveSettings({ restGpu: v }) }
             }
-            Text {
+            PlainText {
               width: parent.width
               wrapMode: Text.WordWrap
-              textFormat: Text.PlainText
               color: Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.7)
-              font.family: Style.font.family
-              font.pixelSize: Style.font.caption
               text: strings.t("setup.rest_note")
             }
 
@@ -2381,11 +2160,8 @@ Panel {
                 text: strings.t("fans.presets")
                 value: root.modeName === "" ? strings.t("fans.no_mode") : root.modeName.replace("Thermal RGB · ", "")
               }
-              Text {
-                textFormat: Text.PlainText
+              PlainText {
                 color: Qt.darker(root.popupText, 1.4)
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
                 text: strings.t("role.cpu")
               }
               ChoiceGrid {
@@ -2395,11 +2171,8 @@ Panel {
                 current: root.activePresets.cpu
                 onPicked: function(v) { if (root.canEdit) root.askPreset(v, root.activePresets.case || v) }
               }
-              Text {
-                textFormat: Text.PlainText
+              PlainText {
                 color: Qt.darker(root.popupText, 1.4)
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
                 text: strings.t("fans.case")
               }
               ChoiceGrid {
@@ -2478,13 +2251,10 @@ Panel {
                 active: root.canEdit
                 onStepped: function(dir, big) { root.stepPressure(dir, big) }
               }
-              Text {
+              PlainText {
                 width: parent.width
                 wrapMode: Text.WordWrap
-                textFormat: Text.PlainText
                 color: Qt.darker(root.popupText, 1.4)
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
                 text: strings.t("fans.tuning_note." + root.tuneRole)
               }
               Row {
@@ -2547,13 +2317,10 @@ Panel {
               text: strings.t("setup.coolercontrol")
               value: strings.t("cc.auth." + root.cc.auth)
             }
-            Text {
+            PlainText {
               width: parent.width
               wrapMode: Text.WordWrap
-              textFormat: Text.PlainText
               color: Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.7)
-              font.family: Style.font.family
-              font.pixelSize: Style.font.caption
               text: strings.t("cc.hint." + root.cc.auth)
             }
             Row {
@@ -2584,14 +2351,11 @@ Panel {
                 }
               }
             }
-            Text {
+            PlainText {
               visible: root.cc.error !== ""
               width: parent.width
               wrapMode: Text.WordWrap
-              textFormat: Text.PlainText
               color: button.activeColor
-              font.family: Style.font.family
-              font.pixelSize: Style.font.caption
               text: root.cc.error
             }
             Button {
@@ -2604,14 +2368,11 @@ Panel {
               onClicked: root.askRestore()
             }
 
-            Text {
+            PlainText {
               visible: root.service !== null && root.service.boardInfo !== ""
               width: parent.width
               horizontalAlignment: Text.AlignHCenter
-              textFormat: Text.PlainText
               color: Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.55)
-              font.family: Style.font.family
-              font.pixelSize: Style.font.caption
               text: root.service ? root.service.boardInfo : ""
             }
           }
@@ -2652,33 +2413,25 @@ Panel {
               required property var modelData
               width: parent.width
               spacing: Style.space(8)
-              Text {
+              PlainText {
                 width: Style.space(96)
-                textFormat: Text.PlainText
                 color: Commons.Color.accent
-                font.family: Style.font.family
                 font.pixelSize: Style.font.bodySmall
                 font.bold: true
                 text: keyRow.modelData.keys
               }
-              Text {
+              PlainText {
                 width: parent.width - Style.space(104)
                 wrapMode: Text.WordWrap
-                textFormat: Text.PlainText
-                color: root.popupText
-                font.family: Style.font.family
                 font.pixelSize: Style.font.bodySmall
                 text: strings.t(keyRow.modelData.text)
               }
             }
           }
-          Text {
+          PlainText {
             width: parent.width
             horizontalAlignment: Text.AlignHCenter
-            textFormat: Text.PlainText
             color: Qt.darker(root.popupText, 1.8)
-            font.family: Style.font.family
-            font.pixelSize: Style.font.caption
             text: strings.t("keys.back")
           }
         }

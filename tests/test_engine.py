@@ -58,10 +58,9 @@ def put(root, rel, text):
 
 
 class Mapping(unittest.TestCase):
-    def test_colour_runs_blue_green_red(self):
-        self.assertEqual(engine.colour(0.0), (0, 0, 255))
-        self.assertEqual(engine.colour(0.5), (0, 255, 0))
-        self.assertEqual(engine.colour(1.0), (255, 0, 0))
+    def test_hue_runs_blue_green_red(self):   # a stop palette since 2026-12-04, so the panel draws what the LEDs show
+        hue = lambda x: engine.paint(x, engine.parse_config({})[0], "hue")  # noqa: E731
+        self.assertEqual((hue(0.0), hue(0.5), hue(1.0)), ((0, 0, 255), (0, 255, 0), (255, 0, 0)))
         self.assertEqual(engine.hexcolour((26, 64, 255)), "#1a40ff")
 
     def test_interp_follows_the_gpu_curve_and_clamps(self):
