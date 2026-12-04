@@ -56,7 +56,6 @@ TAU_FALL = 1.0   # ... and of a fall: cooling drifts (mystic-sync's 0.05 a tick)
 FPS = 30      # frame rate while the colour or effect is moving
 SENSE = 0.25  # sensor read interval, seconds
 GAMMA = 2.2   # perceptual brightness curve for Mystic Light LEDs
-# Fallbacks when CoolerControl's config can't be read (the points of 2026-11-29).
 STALL_DUTY = 30  # with no curves to read, a fan driven at this duty or more should be spinning
 
 HIDIOCSFEATURE = lambda size: (3 << 30) | (size << 16) | (ord("H") << 8) | 0x06  # noqa: E731

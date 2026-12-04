@@ -235,11 +235,13 @@ captures allowed; no CoolerControl writes needed. Test assertions may change for
    `#ffffff` and grey `#800000`; after, `#00ffff` and `#400080`. The same run deletes a palette through the real
    `deletePalette` and reads the saved entry (B2). The script stays outside the repo (`/tmp/trgb_qmltest`).
 
-### 15. Docs and strings (about 15 min)
+### 15. Docs and strings (about 15 min) — done
 
 1. D1 and B3: README states what stopping the engine does on SIGTERM, on EOF and on a plugin disable or
    reload; Remove runs `pause` first. NOTES records Quickshell's `QProcess::kill()`.
 2. D2: the five stale comments. D3: the README diagram's stdin list. B5: `composer.too_many` takes `%1`.
+   Built: the settings form's `restBoard` description and `setup.rest_note` still say "after the engine stops"; that
+   holds for SIGTERM and EOF, and the README now says what a disable does, so they stay.
 
 ### 16. Engine simplifications (about 45 min)
 

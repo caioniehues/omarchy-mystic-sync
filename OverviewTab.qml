@@ -8,7 +8,8 @@ import qs.Ui
 import "Colour.js" as Colour
 import "History.js" as History
 
-// Overview: temperatures over the last minute, the palette and where each LED sits on it, brightness, the fans.
+// Overview: temperatures over 1 min, 10 min or 1 h, the palette and where each LED sits on it, scenes, brightness,
+// the fans.
 Column {
   id: tab
   // The bar widget that owns this (Panel.qml): its state, settings, strings and actions.

@@ -74,6 +74,9 @@ Machine: MSI B650 GAMING PLUS WIFI (MS-7E26), Ryzen 5 7600X, Sapphire RX 7800 XT
   and 0x01 (static) with the colour bytes set and colour flag bit 7 kept show that colour. A look change reopens the
   board: enable report, then the resting report twice (`docs/usb/rest-looks.pcapng`, byte 184 always 0, 0 failed
   transfers). A shell restart does not run the engine's exit cleanup: no resting report was sent on 2026-12-04.
+  Quickshell's `Process::~Process()` calls `QProcess::kill()` (SIGKILL) when the service goes (plugin disable or
+  reload, an orderly shell exit); only `running = false` sends SIGTERM, and stdin EOF reaches the engine only when
+  the shell dies without its destructors (quickshell `src/io/process.cpp`).
 - The screensaver is `/usr/lib/omarchy-screensaver/omarchy-screensaver`, a layer-shell client; the engine finds it
   by its `comm`, `omarchy-screens` (cut to 15 characters), every 5 s.
 

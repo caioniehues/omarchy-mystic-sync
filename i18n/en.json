@@ -217,7 +217,7 @@
   "composer.save": "Save",
   "composer.delete": "Delete",
   "composer.bad_name": "Name: up to 24 lowercase letters, digits and -, and not a built-in palette.",
-  "composer.too_many": "At most 12 custom palettes are supported. Delete one first.",
+  "composer.too_many": "At most %1 custom palettes are supported. Delete one first.",
   "composer.bad_hex": "Hex colour must be #rrggbb.",
   "health.config": "Settings ignored (%1): the engine is using its defaults for them.",
   "health.reset": "USB reset failed (%1): check /dev/bus/usb permissions.",

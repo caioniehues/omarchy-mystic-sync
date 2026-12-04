@@ -6,7 +6,8 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 
-// Setup: what each LED follows, the GPU palette, the resting looks, and fan control through CoolerControl.
+// Setup: the lighting. What each LED follows, the GPU palette, the case effect and the resting looks; fan control is
+// in the fan view (FansView.qml).
 Column {
   id: tab
   // The bar widget that owns this (Panel.qml): its state, settings, strings and actions.

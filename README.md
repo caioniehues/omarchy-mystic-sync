@@ -20,8 +20,11 @@ I²C) from one stdlib-only Python script; no OpenRGB server.
 - Pause (the panel's switch, `enabled: false`, or `omarchy-shell caio.thermal-rgb pause`)
   hands both devices back one of their own effects: the board's rainbow wave, colour
   shift, or breathing/static in the theme accent, and the GPU's rainbow, runway,
-  colour cycle or off. Omarchy's screensaver gets the same hand-off, and stopping
-  the engine leaves that look instead of freezing the last frame.
+  colour cycle or off. Omarchy's screensaver gets the same hand-off, and so does an
+  engine stopped with SIGTERM or cut off from its stdin. Disabling or reloading the
+  plugin kills the engine outright (Quickshell's `Process` sends SIGKILL when it goes),
+  so the LEDs keep their last colour until the next engine starts; pause first to leave
+  them on their own effect.
 - Goes dark when Hyprland turns every screen off (via `.socket2.sock`), and with
   Lights off; both win over a pause and over the screensaver's hand-off.
 - A fan that reads 0 rpm for 3 s while CoolerControl drives it (CPU fan, pump, or
@@ -102,7 +105,7 @@ supported: the GPU LED is only written on that card's PCI subsystem
 /proc/stat, gpu_busy_percent ──────────┼─ engine.py (4 Hz) ───┤
 /etc/coolercontrol/config.toml ────────┤   ≤ 30 fps easing    └─ regs 0x1A-0x1C, 0x3E → /dev/i2c-N → Nitro Glow → GPU LED
 Hyprland .socket2.sock, /proc ────────┘
-          stdout: one JSON status line per second   ▲ stdin: reset, config, theme, preview, sweep, alert_test
+          stdout: one JSON status line per second   ▲ stdin: config, theme, preview, sweep, reset, alert_test, cc_* (CoolerControl)
                         ▼                            │
                  Service.qml ◄──── settings ──── Panel.qml
 ```
@@ -172,14 +175,16 @@ mystic-sync units) at the same time: they would fight over the colours.
 ## Remove
 
 ```sh
+omarchy-shell caio.thermal-rgb pause   # hands both devices their own effect first
 omarchy plugin remove caio.thermal-rgb
 sudo rm /etc/udev/rules.d/99-thermal-rgb.rules && sudo udevadm control --reload-rules
 ```
 
 `omarchy plugin remove` deletes a plugin folder that is a git checkout
-(`rm -rf`), so push or copy any local changes first. The engine leaves both
-devices on their paused look when it stops; nothing is saved to the board's
-flash, so its firmware default returns after a power cut.
+(`rm -rf`), so push or copy any local changes first. Removing the plugin kills
+the engine without a hand-back, so pause first: both devices then keep their
+paused look. Nothing is saved to the board's flash, so its firmware default
+returns after a power cut.
 
 ## Settings
 

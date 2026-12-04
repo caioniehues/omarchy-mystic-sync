@@ -255,7 +255,7 @@ Panel {
     service.ccSend({ cmd: "cc_preview", fan: channel, graphs: d.graphs, offset: d.offset })
   }
 
-  // ---- Setup's FANS: CoolerControl presets as Modes, and each role's tuning ----
+  // ---- the fan view's controls: CoolerControl presets as Modes, and each role's tuning ----
   readonly property var presetNames: ["Silent", "Balanced", "Performance"]
   readonly property var roleNames: ["cpu", "intake", "exhaust"]
   readonly property var roles: service && service.roles ? service.roles : ({})
@@ -453,7 +453,7 @@ Panel {
   // degrees or load across its range, fan duty across its curve's range, and % of range for hottest/busiest/off.
   readonly property string cSource: service ? (cLed === "gpu" ? service.gpuSource : service.caseSource) : ""
   readonly property var cRange: service && service.ranges[cSource] !== undefined ? service.ranges[cSource] : null
-  // A fan source spans its own curve's lowest to highest duty (fans, cpu-fans, exhaust-fans, gpu-curve).
+  // A fan source spans its own curve's lowest to highest duty (fans, cpu-fans, gpu-curve).
   readonly property var cRoleRange: service && service.spans[cSource] !== undefined ? service.spans[cSource] : null
   readonly property string cUnit: cRange ? (cSource.indexOf("temp") >= 0 ? "temp" : "load") : cRoleRange ? "duty" : "range"
   readonly property var cSpan: cRange ? cRange : cRoleRange ? cRoleRange : [0, 100]
@@ -536,7 +536,7 @@ Panel {
     }
     var custom = settings.palettes && typeof settings.palettes === "object" ? JSON.parse(JSON.stringify(settings.palettes)) : {}
     if (custom[cName] === undefined && Object.keys(custom).length >= maxCustomPalettes) {
-      cError = strings.t("composer.too_many")
+      cError = strings.t("composer.too_many").arg(maxCustomPalettes)
       return
     }
     custom[cName] = { space: cSpace, stops: cStops }
