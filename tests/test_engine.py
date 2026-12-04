@@ -467,6 +467,17 @@ class EditPlan(unittest.TestCase):
     def test_no_change_writes_nothing(self):
         self.assertEqual(self.plan("fan1", [[(30.0, 40), (65.0, 100)]]), [])
 
+    def test_the_plan_names_what_is_copied_and_who_keeps_the_original(self):
+        path = Config().write(cc_config([[40.0, 40], [72.0, 100]], [[40.0, 40], [72.0, 100]]))
+        self.addCleanup(os.unlink, path)
+        labels = {f"fan{i}": f"F{i}" for i in range(1, 7)}
+        same = [[(40.0, 40), (72.0, 100)]] * 2
+        self.assertEqual(engine.describe_plan(path, "fan6", same, [(50.0, -10.0)], labels),
+                         {"fan": "fan6", "copies": ["Exhaust"], "edits": [], "others": ["F4", "F5"], "error": ""})
+        intake = engine.describe_plan(path, "fan3", [same[0], [(45.0, 40), (72.0, 100)]], None, labels)
+        self.assertEqual((intake["copies"], intake["others"]), (["Case_Gpu", "Intake"], ["F4", "F5", "F6"]))
+        self.assertIn("rising", engine.describe_plan(path, "fan1", [[(50.0, 40), (40.0, 100)]], None, labels)["error"])
+
     def test_bad_points_are_refused(self):
         for graphs in ([], [[(30.0, 40)]], [[(50.0, 40), (40.0, 100)]], [[(30.0, 40), (65.0, 120)]],
                        [[(30.0, 40), (65.0, 100)], [(30.0, 40), (65.0, 100)]]):

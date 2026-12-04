@@ -5,6 +5,7 @@ import QtQuick.Controls
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
+import "Curve.js" as Curve
 
 // Thermal RGB: the bar icon shows the hottest temperature in the live case colour; the panel shows the readings and
 // owns the settings. The engine runs in Service.qml.
@@ -93,6 +94,10 @@ Panel {
   onCardFansChanged: {
     const keys = cardFans.map(function(f) { return f.label })
     if (keys.join("\u0001") !== cardKeys.join("\u0001")) cardKeys = keys
+    for (const channel in drafts) {   // applied, or moved back where it was: nothing left to apply
+      const fan = fanByChannel(channel)
+      if (fan && !edited(fan)) discard(channel)
+    }
   }
   function fanByLabel(label) {
     for (const f of cardFans) if (f.label === label) return f
@@ -103,10 +108,126 @@ Panel {
   // Every key the panel takes, for the ? sheet (omadocker's ShortcutSheet); README's Usage says the same.
   readonly property var keyList: [
     { keys: "1  2  3", text: "keys.tabs" }, { keys: "← →  h l", text: "keys.step" },
-    { keys: "↑ ↓  j k", text: "keys.scroll" }, { keys: "e", text: "keys.fans" },
+    { keys: "↑ ↓  j k", text: "keys.scroll" }, { keys: "[ ]", text: "keys.temp" },
+    { keys: "Enter", text: "keys.apply" }, { keys: "- +", text: "keys.offset" }, { keys: "i  r", text: "keys.identify" }, { keys: "e", text: "keys.fans" },
     { keys: "?", text: "keys.sheet" }, { keys: "Esc", text: "keys.close" }
   ]
   property bool keySheet: false
+
+  // ---- curve editing in the wide view; the engine talks to CoolerControl ----
+  readonly property var cc: service && service.cc ? service.cc
+    : ({ auth: "none", busy: false, error: "", identify: "", snapshot: false })
+  readonly property bool canEdit: cc.auth === "ok" && !cc.busy
+  // Edits not applied yet, by header: { graphs: [[[°C, %], ...], ...], offset: [[%, points]] or null }.
+  property var drafts: ({})
+  // The keyboard's curve point: { channel, graph, point }, or null.
+  property var cursor: null
+  function fanByChannel(channel) {
+    for (const f of cardFans) if (f.channel === channel) return f
+    return null
+  }
+  function livePoints(fan) {
+    const out = []
+    for (const g of fan.graphs) out.push(g.points)
+    return out
+  }
+  function draftOf(fan) { return drafts[fan.channel] || { graphs: livePoints(fan), offset: fan.offset } }
+  function edited(fan) {
+    const d = drafts[fan.channel]
+    return d !== undefined
+      && (!Curve.sameCurves(d.graphs, livePoints(fan)) || JSON.stringify(d.offset) !== JSON.stringify(fan.offset))
+  }
+  function shownGraphs(fan) {   // the draft's points with the live curves' sources
+    const d = draftOf(fan), out = []
+    for (let i = 0; i < fan.graphs.length; i++) out.push({ source: fan.graphs[i].source, points: d.graphs[i] })
+    return out
+  }
+  function setDraft(channel, draft) {
+    const next = Object.assign({}, drafts)
+    next[channel] = draft
+    drafts = next
+  }
+  function discard(channel) {
+    const next = Object.assign({}, drafts)
+    delete next[channel]
+    drafts = next
+  }
+  function movePoint(channel, graph, point, temp, duty) {
+    const fan = fanByChannel(channel)
+    if (!fan || !canEdit) return
+    const d = draftOf(fan), graphs = d.graphs.slice()
+    graphs[graph] = Curve.movePoint(graphs[graph], point, temp, duty)
+    setDraft(channel, { graphs: graphs, offset: d.offset })
+  }
+  function stepCursor(dt, dd, big) {
+    const fan = cursor ? fanByChannel(cursor.channel) : null
+    if (!fan || !canEdit) return
+    const d = draftOf(fan), graphs = d.graphs.slice()
+    graphs[cursor.graph] = Curve.stepPoint(graphs[cursor.graph], cursor.point, dt, dd, big)
+    setDraft(fan.channel, { graphs: graphs, offset: d.offset })
+  }
+  function stepOffset(fan, delta) {
+    const d = draftOf(fan)
+    setDraft(fan.channel, { graphs: d.graphs, offset: [[d.offset[0][0], Curve.clampOffset(d.offset[0][1] + delta)]] })
+  }
+  // Left/Right walk every point of every editable card, in reading order.
+  function moveCursor(step) {
+    const stops = []
+    for (const f of cardFans) {
+      if (f.channel === undefined) continue
+      const d = draftOf(f)
+      for (let g = 0; g < d.graphs.length; g++)
+        for (let p = 0; p < d.graphs[g].length; p++) stops.push({ channel: f.channel, graph: g, point: p })
+    }
+    if (!stops.length) return
+    let at = -1
+    for (let i = 0; i < stops.length; i++)
+      if (cursor && stops[i].channel === cursor.channel && stops[i].graph === cursor.graph && stops[i].point === cursor.point) at = i
+    cursor = stops[at < 0 ? (step > 0 ? 0 : stops.length - 1) : (at + step + stops.length) % stops.length]
+  }
+  function reveal(item) {   // scrolls the wide view so the card with the cursor shows
+    const bar = scrollArea.ScrollBar.vertical, h = Math.max(1, column.height)
+    const top = item.mapToItem(column, 0, 0).y / h, bottom = top + item.height / h
+    if (top < bar.position) bar.position = top
+    else if (bottom > bar.position + bar.size) bar.position = Math.min(1 - bar.size, bottom - bar.size)
+  }
+
+  // Apply asks the engine what it would write, then asks you; restore asks you first too.
+  property bool confirmOpen: false
+  property string confirmKind: ""
+  property string confirmChannel: ""
+  property string confirmMessage: ""
+  property int planId: 0
+  property bool waitingPlan: false
+  property string planError: ""
+  function askApply(fan) {
+    if (!fan || !edited(fan) || !canEdit) return
+    const d = draftOf(fan)
+    planId += 1
+    waitingPlan = true
+    confirmChannel = fan.channel
+    service.ccSend({ cmd: "cc_plan", id: planId, fan: fan.channel, graphs: d.graphs, offset: d.offset })
+  }
+  function askRestore() {
+    confirmKind = "restore"
+    confirmMessage = strings.t("confirm.restore")
+    confirmOpen = true
+  }
+  function closeConfirm() {
+    confirmOpen = false
+    keyCatcher.forceActiveFocus()
+  }
+  function confirmAccepted() {
+    if (confirmKind === "apply") {
+      const fan = fanByChannel(confirmChannel), d = fan ? draftOf(fan) : null
+      if (d) service.ccSend({ cmd: "cc_apply", fan: confirmChannel, graphs: d.graphs, offset: d.offset })
+    } else if (confirmKind === "restore") {
+      service.ccSend({ cmd: "cc_restore" })
+      drafts = ({})
+    }
+    closeConfirm()
+  }
+  onConfirmOpenChanged: if (confirmOpen) { confirmDialog.selectedIndex = 0; confirmDialog.forceActiveFocus() }
   readonly property real cardWidth: (scrollArea.availableWidth - 2 * cardGap) / 3
 
   // ---- colour math (mirrors engine.py: rgb, hsv, oklch) ----
@@ -320,7 +441,7 @@ Panel {
   }
 
   onOpenedChanged: {
-    if (!opened) { activeTab = "overview"; select(-1); keySheet = false }
+    if (!opened) { activeTab = "overview"; select(-1); keySheet = false; cursor = null; confirmOpen = false }
     else if (typeof sparkline !== "undefined") sparkline.requestPaint()
   }
   onActiveTabChanged: {
@@ -336,8 +457,27 @@ Panel {
   }
 
   onExpandedChanged: {
+    cursor = null
     scrollArea.ScrollBar.vertical.position = 0
     if (opened) keyCatcher.forceActiveFocus()
+  }
+
+  Connections {
+    target: root.service
+    function onCcPlanChanged() {
+      const p = root.service.ccPlan
+      if (!root.waitingPlan || !p || p.id !== root.planId) return
+      root.waitingPlan = false
+      root.planError = p.error
+      if (p.error !== "") return
+      const fan = root.fanByChannel(p.fan), label = fan ? fan.label : p.fan, parts = []
+      if (p.copies.length)
+        parts.push(strings.t("confirm.copies").arg(label).arg(p.copies.join(", ")).arg(p.others.join(", ")))
+      if (p.edits.length) parts.push(strings.t("confirm.edits").arg(p.edits.join(", ")).arg(label))
+      root.confirmKind = "apply"
+      root.confirmMessage = parts.join(" ")
+      root.confirmOpen = true
+    }
   }
 
   Connections {
@@ -419,14 +559,24 @@ Panel {
   }
 
   // A fan's CoolerControl curves, duty against 20-100 °C, after the fork's CurveGraph: a CPU-driven curve in the
-  // text colour and a GPU-driven one in the warning colour, as in TEMPERATURE, each with a dot where its sensor is now.
+  // text colour and a GPU-driven one in the warning colour, as in TEMPERATURE, each with a dot where its sensor is
+  // now. Editable, its points are handles: drag one, and a point dragged past its neighbours pushes them (Curve.js).
   component CurveChart: Canvas {
     id: chart
     property var graphs: []
     property var offset: null
     property real grow: 1
+    property bool editable: false
+    property int cursorGraph: -1
+    property int cursorPoint: -1
+    signal pointMoved(int graph, int point, real temp, real duty)
+    signal pointPicked(int graph, int point)
     readonly property real lo: 20
     readonly property real hi: 100
+    property int dragGraph: -1
+    property int dragPoint: -1
+    readonly property int tipGraph: dragGraph >= 0 ? dragGraph : cursorGraph
+    readonly property int tipPoint: dragGraph >= 0 ? dragPoint : cursorPoint
     function px(t) { return (Math.max(lo, Math.min(hi, t)) - lo) / (hi - lo) * width }
     function py(d) { return height - 2 - Math.max(0, Math.min(100, d)) / 100 * (height - 4) }
     function interp(points, t) {   // engine.py interp: linear, clamped at both ends
@@ -442,9 +592,21 @@ Panel {
       if (!root.service) return null
       return source === "cpu" ? root.service.cpu : source === "gpu" ? root.service.gpu : null
     }
+    function pointAt(x, y) {
+      let best = null, bestD = Style.space(12)
+      for (let g = 0; g < graphs.length; g++)
+        for (let p = 0; p < graphs[g].points.length; p++) {
+          const pt = graphs[g].points[p], d = Math.hypot(x - px(pt[0]), y - py(pt[1]))
+          if (d <= bestD) { best = [g, p]; bestD = d }
+        }
+      return best
+    }
     onGraphsChanged: requestPaint()
     onGrowChanged: requestPaint()
     onWidthChanged: requestPaint()
+    onEditableChanged: requestPaint()
+    onTipPointChanged: requestPaint()
+    onTipGraphChanged: requestPaint()
     onPaint: {
       const ctx = getContext("2d")
       ctx.clearRect(0, 0, width, height)
@@ -456,7 +618,8 @@ Panel {
         const y = Math.round(chart.py(d)) + 0.5
         ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(chart.width, y); ctx.stroke()
       }
-      for (const g of chart.graphs) {
+      for (let gi = 0; gi < chart.graphs.length; gi++) {
+        const g = chart.graphs[gi]
         const col = g.source === "gpu" ? Commons.Color.warning : root.popupText
         const pts = g.points
         ctx.strokeStyle = col
@@ -466,6 +629,18 @@ Panel {
         for (const p of pts) ctx.lineTo(chart.px(p[0]), chart.py(p[1]))
         ctx.lineTo(chart.width, chart.py(pts[pts.length - 1][1]))
         ctx.stroke()
+        if (chart.editable) {
+          for (let pi = 0; pi < pts.length; pi++) {
+            const hot = gi === chart.tipGraph && pi === chart.tipPoint
+            ctx.beginPath()
+            ctx.arc(chart.px(pts[pi][0]), chart.py(pts[pi][1]), Style.space(hot ? 5 : 3), 0, Math.PI * 2)
+            ctx.fillStyle = hot ? Commons.Color.accent : Commons.Color.popups.background
+            ctx.fill()
+            ctx.lineWidth = 1.4
+            ctx.strokeStyle = hot ? Commons.Color.accent : col
+            ctx.stroke()
+          }
+        }
         const t = chart.temp(g.source)
         if (t === null || t === undefined) continue
         const x = Math.round(chart.px(t)) + 0.5
@@ -479,6 +654,27 @@ Panel {
         ctx.arc(x, chart.py(chart.interp(pts, t) * chart.grow), Style.space(3), 0, Math.PI * 2)
         ctx.fill()
       }
+    }
+    MouseArea {
+      anchors.fill: parent
+      enabled: chart.editable
+      hoverEnabled: true
+      preventStealing: true   // a drag is the chart's from the first pixel, inside the scrolling wide view
+      cursorShape: containsMouse && chart.pointAt(mouseX, mouseY) !== null ? Qt.SizeAllCursor : Qt.ArrowCursor
+      onPressed: function(mouse) {
+        const hit = chart.pointAt(mouse.x, mouse.y)
+        if (!hit) { mouse.accepted = false; return }
+        chart.dragGraph = hit[0]
+        chart.dragPoint = hit[1]
+        chart.pointPicked(hit[0], hit[1])
+      }
+      onPositionChanged: function(mouse) {
+        if (chart.dragGraph < 0) return
+        chart.pointMoved(chart.dragGraph, chart.dragPoint, chart.lo + mouse.x / chart.width * (chart.hi - chart.lo),
+                         (chart.height - 2 - mouse.y) / (chart.height - 4) * 100)
+      }
+      onReleased: { chart.dragGraph = -1; chart.dragPoint = -1 }
+      onCanceled: { chart.dragGraph = -1; chart.dragPoint = -1 }
     }
     Text {
       anchors.left: parent.left
@@ -504,28 +700,56 @@ Panel {
         ? strings.t("cards.offset").arg(Commons.I18n.formatNumber(chart.offset[0][1]))
         : strings.t("cards.offset_curve")
     }
+    Rectangle {   // the point being dragged or under the keyboard cursor, in numbers
+      readonly property var pt: chart.tipGraph >= 0 && chart.tipGraph < chart.graphs.length
+        && chart.tipPoint < chart.graphs[chart.tipGraph].points.length ? chart.graphs[chart.tipGraph].points[chart.tipPoint] : null
+      visible: pt !== null && chart.editable
+      x: pt ? Math.max(0, Math.min(chart.width - width, chart.px(pt[0]) - width / 2)) : 0
+      y: pt ? (chart.py(pt[1]) - height - Style.space(8) < 0 ? chart.py(pt[1]) + Style.space(8) : chart.py(pt[1]) - height - Style.space(8)) : 0
+      width: tipText.implicitWidth + Style.space(8)
+      height: tipText.implicitHeight + Style.space(4)
+      radius: Style.space(3)
+      color: Commons.Color.popups.background
+      border.width: 1
+      border.color: Commons.Color.accent
+      Text {
+        id: tipText
+        anchors.centerIn: parent
+        textFormat: Text.PlainText
+        color: root.popupText
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+        font.bold: true
+        text: parent.pt ? strings.t("cards.point").arg(Commons.I18n.formatNumber(parent.pt[0]))
+          .arg(Commons.I18n.formatNumber(parent.pt[1])) : ""
+      }
+    }
   }
 
   // One fan in the wide view, after the fork's FanCard: duty, rpm and what CoolerControl drives it by, its rpm over the
-  // last minute, and its curves.
+  // last minute, and its curves, editable with a token; an edit stays a draft here until Apply.
   component FanCard: Rectangle {
     id: card
     required property string modelData
     readonly property var fan: root.fanByLabel(modelData) || ({ label: modelData, rpm: null, duty: null })
     readonly property bool firmware: fan.graphs === undefined   // the GPU fan follows the card's own curve
+    readonly property bool isEdited: !firmware && root.edited(fan)
+    readonly property bool hasCursor: !firmware && root.cursor !== null && root.cursor.channel === fan.channel
+    readonly property var draft: firmware ? null : root.draftOf(fan)
     readonly property var history: root.service && root.service.rpmHistory[modelData] ? root.service.rpmHistory[modelData] : []
     readonly property color dim: Qt.darker(root.popupText, 1.4)
     // Fills from 0 each time the panel opens, as battle-station's rings do.
     property real grow: root.opened ? 1 : 0
     Behavior on grow { NumberAnimation { duration: Style.duration(400); easing.type: Easing.OutCubic } }
     onHistoryChanged: rpmLine.requestPaint()
+    onHasCursorChanged: if (hasCursor) root.reveal(card)
     width: root.cardWidth
     height: cardBody.implicitHeight + Style.space(20)
     radius: Style.cornerRadius
     color: Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.04)
-    border.width: 1
-    border.color: fan.stalled ? button.activeColor
-      : fan.lagging ? Commons.Color.warning : Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.15)
+    border.width: hasCursor || isEdited ? 2 : 1
+    border.color: fan.stalled ? button.activeColor : fan.lagging ? Commons.Color.warning
+      : hasCursor || isEdited ? Commons.Color.accent : Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.15)
 
     Column {
       id: cardBody
@@ -593,12 +817,15 @@ Panel {
         width: parent.width
         wrapMode: Text.WordWrap
         textFormat: Text.PlainText
-        color: card.fan.stalled ? button.activeColor : card.fan.lagging ? Commons.Color.warning : card.dim
+        color: card.fan.stalled ? button.activeColor : card.fan.lagging ? Commons.Color.warning
+          : card.isEdited || root.cc.identify === card.fan.channel ? Commons.Color.accent : card.dim
         font.family: Style.font.family
         font.pixelSize: Style.font.caption
-        font.bold: card.fan.stalled === true || card.fan.lagging === true
+        font.bold: card.fan.stalled === true || card.fan.lagging === true || card.isEdited
         text: card.fan.stalled ? strings.t("popup.fan.stalled")
           : card.fan.lagging ? strings.t("cards.lagging")
+          : root.cc.identify === card.fan.channel ? strings.t("cards.identifying")
+          : card.isEdited ? strings.t("cards.edited")
           : card.firmware ? strings.t("cards.firmware") : card.fan.profile
       }
 
@@ -638,9 +865,93 @@ Panel {
         visible: !card.firmware
         width: parent.width
         height: Style.space(84)
-        graphs: card.fan.graphs || []
-        offset: card.fan.offset === undefined ? null : card.fan.offset
+        graphs: card.firmware ? [] : root.shownGraphs(card.fan)
+        offset: card.draft ? card.draft.offset : null
         grow: card.grow
+        editable: root.canEdit && !card.firmware
+        cursorGraph: card.hasCursor ? root.cursor.graph : -1
+        cursorPoint: card.hasCursor ? root.cursor.point : -1
+        onPointPicked: function(graph, point) { root.cursor = { channel: card.fan.channel, graph: graph, point: point } }
+        onPointMoved: function(graph, point, temp, duty) { root.movePoint(card.fan.channel, graph, point, temp, duty) }
+      }
+
+      Item {                   // an overlay's fixed offset, in steps of 1 (right-click: 5)
+        visible: !card.firmware && card.draft !== null && card.draft.offset !== null && card.draft.offset.length === 1
+        width: parent.width
+        height: offsetRow.implicitHeight
+        Text {
+          anchors.left: parent.left
+          anchors.verticalCenter: parent.verticalCenter
+          width: parent.width - offsetRow.width - Style.space(6)
+          elide: Text.ElideRight
+          textFormat: Text.PlainText
+          color: card.dim
+          font.family: Style.font.family
+          font.pixelSize: Style.font.caption
+          text: strings.t("cards.offset_label")
+        }
+        Row {
+          id: offsetRow
+          anchors.right: parent.right
+          spacing: Style.space(4)
+          Button {
+            text: "−"
+            bordered: true
+            foreground: root.popupText
+            enabled: root.canEdit
+            onClicked: root.stepOffset(card.fan, -1)
+            onRightClicked: root.stepOffset(card.fan, -5)
+          }
+          Text {
+            anchors.verticalCenter: parent.verticalCenter
+            width: Style.space(44)
+            horizontalAlignment: Text.AlignHCenter
+            textFormat: Text.PlainText
+            color: root.popupText
+            font.family: Style.font.family
+            font.pixelSize: Style.font.bodySmall
+            font.bold: true
+            text: card.draft && card.draft.offset && card.draft.offset.length === 1
+              ? strings.t("popup.percent").arg(Commons.I18n.formatNumber(card.draft.offset[0][1])) : ""
+          }
+          Button {
+            text: "+"
+            bordered: true
+            foreground: root.popupText
+            enabled: root.canEdit
+            onClicked: root.stepOffset(card.fan, 1)
+            onRightClicked: root.stepOffset(card.fan, 5)
+          }
+        }
+      }
+
+      Flow {
+        visible: !card.firmware && root.cc.auth === "ok"
+        width: parent.width
+        spacing: Style.space(4)
+        Button {
+          visible: card.isEdited
+          text: strings.t("cards.apply")
+          iconText: "󰄬"
+          bordered: true
+          foreground: root.popupText
+          enabled: root.canEdit
+          onClicked: root.askApply(card.fan)
+        }
+        Button {
+          visible: card.isEdited
+          text: strings.t("cards.discard")
+          iconText: "󰑐"
+          foreground: root.popupText
+          onClicked: root.discard(card.fan.channel)
+        }
+        Button {
+          text: strings.t("cards.identify")
+          iconText: "󰈐"
+          foreground: root.popupText
+          enabled: root.canEdit && root.cc.identify === ""
+          onClicked: root.service.ccSend({ cmd: "cc_identify", fan: card.fan.channel })
+        }
       }
     }
   }
@@ -662,7 +973,7 @@ Panel {
       const s = root.service ? root.service.status : {}
       return JSON.stringify({ enabled: s.enabled, cpu: s.cpu, gpu: s.gpu, cpu_load: s.cpu_load, gpu_load: s.gpu_load,
                               case: s.case, gpu_led: s.gpu_led, lights_off: s.lights_off, health: s.health,
-                              fans: s.fans, gpu_fan: s.gpu_fan })
+                              fans: s.fans, gpu_fan: s.gpu_fan, cc: s.cc })
     }
   }
 
@@ -724,7 +1035,12 @@ Panel {
     PanelKeyCatcher {
       id: keyCatcher
       anchors.fill: parent
-      onCloseRequested: if (root.keySheet) root.keySheet = false; else root.close()
+      onCloseRequested: {
+        if (root.keySheet) root.keySheet = false
+        else if (root.cursor !== null) root.cursor = null
+        else root.close()
+      }
+      onReturnRequested: if (root.expanded && root.cursor !== null) root.askApply(root.fanByChannel(root.cursor.channel))
       onTabRequested: function(direction) { root.switchPanel(direction) }
       // 1-3 pick a tab; Left/Right (h/l) step through them, as they move along a row in the shell's other panels;
       // Up/Down (j/k) scroll the tab; e opens and closes the wide fan view, where 1-3 go back to a tab.
@@ -732,6 +1048,19 @@ Panel {
         if (text === "?") { root.keySheet = !root.keySheet; return }
         if (root.keySheet) return
         if (text === "e") { root.setExpanded(!root.expanded); return }
+        if (text === "r" && root.expanded && root.cc.snapshot && root.canEdit) { root.askRestore(); return }
+        if (text === "i" && root.expanded && root.cursor !== null && root.canEdit && root.cc.identify === "") {
+          root.service.ccSend({ cmd: "cc_identify", fan: root.cursor.channel })
+          return
+        }
+        const offset = { "-": -1, "+": 1, "=": 1 }[text]   // = is + without Shift
+        const picked = root.cursor !== null ? root.fanByChannel(root.cursor.channel) : null
+        if (offset !== undefined && root.expanded && picked && root.canEdit && picked.offset && picked.offset.length === 1) {
+          root.stepOffset(picked, offset)
+          return
+        }
+        const temp = { "[": -1, "]": 1, "{": -5, "}": 5 }[text]   // Shift-[ and Shift-] step by 5
+        if (temp !== undefined) { if (root.expanded) root.stepCursor(temp, 0, false); return }
         const option = tabGroup.options[Number(text) - 1]
         if (!option) return
         root.activeTab = option.value
@@ -741,6 +1070,8 @@ Panel {
         if (root.keySheet) return
         const n = tabGroup.options.length
         if (dx !== 0 && !root.expanded) root.activeTab = tabGroup.options[(tabGroup.selectedOptionIndex() + dx + n) % n].value
+        if (dx !== 0 && root.expanded) root.moveCursor(dx)
+        if (dy !== 0 && root.expanded && root.cursor !== null) { root.stepCursor(0, -dy, keyCatcher.shiftHeld); return }
         const scroll = scrollArea.ScrollBar.vertical
         if (dy !== 0) scroll.position = Math.max(0, Math.min(1 - scroll.size, scroll.position + dy * 0.1))
       }
@@ -850,6 +1181,56 @@ Panel {
           id: column
           width: scrollArea.availableWidth
           spacing: Style.space(8)
+
+          Column {                 // the wide view's line about CoolerControl: what editing needs, what went wrong
+            visible: root.expanded && (root.cc.auth !== "ok" || root.cc.error !== "" || root.planError !== "" || root.cc.snapshot)
+            width: parent.width
+            spacing: Style.space(6)
+            Text {
+              visible: root.cc.auth !== "ok"
+              width: parent.width
+              wrapMode: Text.WordWrap
+              textFormat: Text.PlainText
+              color: root.cc.auth === "invalid" || root.cc.auth === "read-only" ? button.activeColor : Qt.darker(root.popupText, 1.4)
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              text: strings.t("cc.hint." + root.cc.auth)
+            }
+            Text {
+              visible: text !== ""
+              width: parent.width
+              wrapMode: Text.WordWrap
+              textFormat: Text.PlainText
+              color: button.activeColor
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              text: root.cc.error !== "" ? root.cc.error : root.planError
+            }
+            Item {
+              visible: root.cc.snapshot
+              width: parent.width
+              height: restoreWide.implicitHeight
+              Text {
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                color: root.popupText
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                text: strings.t("cc.changed")
+              }
+              Button {
+                id: restoreWide
+                anchors.right: parent.right
+                text: strings.t("cc.restore")
+                iconText: "󰑐"
+                bordered: true
+                foreground: root.popupText
+                enabled: root.canEdit
+                onClicked: root.askRestore()
+              }
+            }
+          }
 
           Flow {                 // the wide view
             visible: root.expanded
@@ -1877,6 +2258,70 @@ Panel {
               }
             }
 
+            PanelSeparator { foreground: root.popupText }
+
+            SectionHeader {
+              icon: "󰌆"
+              text: strings.t("setup.coolercontrol")
+              value: strings.t("cc.auth." + root.cc.auth)
+            }
+            Text {
+              width: parent.width
+              wrapMode: Text.WordWrap
+              textFormat: Text.PlainText
+              color: Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.7)
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              text: strings.t("cc.hint." + root.cc.auth)
+            }
+            Row {
+              width: parent.width
+              spacing: Style.space(8)
+              TextField {
+                id: tokenField
+                width: parent.width - connectButton.width - parent.spacing
+                password: true
+                placeholderText: strings.t("cc.token_placeholder")
+                foreground: root.popupText
+                font.family: Style.font.family
+                font.pixelSize: Style.font.bodySmall
+                onAccepted: connectButton.clicked()
+              }
+              Button {
+                id: connectButton
+                anchors.verticalCenter: parent.verticalCenter
+                text: strings.t("cc.connect")
+                iconText: "󰌷"
+                bordered: true
+                foreground: root.popupText
+                enabled: tokenField.text.trim() !== "" && !root.cc.busy
+                onClicked: {
+                  root.service.ccSend({ cmd: "cc_token", token: tokenField.text.trim() })
+                  tokenField.text = ""
+                  keyCatcher.forceActiveFocus()
+                }
+              }
+            }
+            Text {
+              visible: root.cc.error !== ""
+              width: parent.width
+              wrapMode: Text.WordWrap
+              textFormat: Text.PlainText
+              color: button.activeColor
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              text: root.cc.error
+            }
+            Button {
+              visible: root.cc.snapshot
+              text: strings.t("cc.restore")
+              iconText: "󰑐"
+              bordered: true
+              foreground: root.popupText
+              enabled: root.canEdit
+              onClicked: root.askRestore()
+            }
+
             Text {
               visible: root.service !== null && root.service.boardInfo !== ""
               width: parent.width
@@ -1889,6 +2334,21 @@ Panel {
             }
           }
         }
+      }
+
+      ConfirmDialog {
+        id: confirmDialog
+        anchors.fill: parent
+        z: 20
+        opened: root.confirmOpen
+        message: root.confirmMessage
+        confirmText: strings.t(root.confirmKind === "restore" ? "cc.restore" : "cards.apply")
+        background: Commons.Color.popups.background
+        foreground: root.popupText
+        fontFamily: Style.font.family
+        Keys.onPressed: function(event) { if (confirmDialog.handleKey(event)) event.accepted = true }
+        onCanceled: root.closeConfirm()
+        onConfirmed: root.confirmAccepted()
       }
 
       Rectangle {

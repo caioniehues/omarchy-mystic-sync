@@ -34,6 +34,15 @@ I²C) from one stdlib-only Python script; no OpenRGB server.
   profile's curves ask for, the fans sharing it, and the curves themselves with a dot
   where each sensor reads now. A fan more than 10 points off its curve for 10 s is
   marked. The GPU fan follows the card's own firmware curve and is shown read-only.
+- With a CoolerControl access token that has Write Access (Setup → COOLERCONTROL;
+  stored in `~/.config/caio.thermal-rgb/coolercontrol-token`, mode 600), the wide view
+  edits curves: drag a point, or pick one with Left/Right and move it with Up/Down and
+  `[`/`]`; `-`/`+` change an exhaust fan's offset. Apply says what it will write first:
+  a curve other fans share is copied for the edited fan (a Mix with its changed parts,
+  an Overlay keeping its source), so the others keep theirs. The first edit saves every
+  profile and fan assignment to `~/.local/state/caio.thermal-rgb/cc-snapshot.json`, and
+  Restore (`r`) puts them back exactly and deletes the copies. Identify (`i`) runs one
+  fan flat out for 4 s, then gives it back its curve, also after an engine restart.
 - The keyboard panel (`omarchy-shell caio.thermal-rgb toggle`) opens on a header
   with the live CPU/GPU temperatures and loads and the pause switch, over three tabs
   (`Overview` / `Compose` / `Setup`): a 60 s CPU/GPU thermal sparkline,
@@ -96,7 +105,9 @@ mystic-sync units) at the same time: they would fight over the colours.
 
 - Left click: open the panel. Middle click: lights off/on.
 - In the panel: `1`, `2`, `3` or Left/Right (`h`/`l`) switch tabs, Up/Down (`j`/`k`) scroll, `e` opens and
-  closes the wide fan view, `?` lists these keys, Esc closes.
+  closes the wide fan view, `?` lists these keys, Esc closes. In the wide view, Left/Right pick a curve
+  point, Up/Down (Shift: by 5) and `[`/`]` (`{`/`}`: by 5) move it, Enter applies, `i` identifies the fan,
+  `r` restores, Esc drops the point.
 - IPC, for keybinds and scripts (`omarchy-shell caio.thermal-rgb <method>`):
   `open`, `close`, `toggle`, `pause`, `resume`, `togglePause`, `lightsOff`
   (toggles), and `status` (JSON: temperatures, loads, LED colours, health, fans).
@@ -182,6 +193,7 @@ omarchy plugin validate "$PWD"
 # qmllint finds qs.Commons/qs.Ui only under a qs/ directory, which Omarchy's shell/ is not:
 mkdir -p /tmp/qs-import && ln -sfn "$OMARCHY_PATH/shell" /tmp/qs-import/qs
 qmllint -I /tmp/qs-import Panel.qml Service.qml
+node tests/js/curve.test.js                   # Curve.js, the curve-editing rules
 ```
 
 qmllint's remaining warnings are `Style.font.*`, `Style.bar`, `Commons.Color.popups`
@@ -193,7 +205,7 @@ handler (an `onPaint` with a helper `function`, or a `forEach(function …)`), a
 everything after it. Keep loops and helpers at component level, and check that a
 mistake planted at the end of the file is reported.
 
-CI (`.github/workflows/tests.yml`) runs the unit tests.
+CI (`.github/workflows/tests.yml`) runs the unit tests and the Curve.js tests.
 
 ## History
 

@@ -22,6 +22,10 @@ Item {
   readonly property var gpuLoad: status.gpu_load !== undefined ? status.gpu_load : null
   readonly property var fans: status.fans !== undefined ? status.fans : []
   readonly property var gpuFan: status.gpu_fan ? status.gpu_fan : null
+  // CoolerControl through the engine: auth, busy, error, identify, snapshot; and the plan for the last cc_plan.
+  readonly property var cc: status.cc ? status.cc : null
+  readonly property var ccPlan: status.cc_plan ? status.cc_plan : null
+  function ccSend(msg) { if (engine.running) engine.write(JSON.stringify(msg) + "\n") }
   // Each fan's rpm over the last minute, by label, for the wide view's cards.
   property var rpmHistory: ({})
   readonly property var history: status.history !== undefined ? status.history : []

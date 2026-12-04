@@ -268,7 +268,8 @@ def load_chains(cpu_model, path=COOLERCONTROL_CONFIG):
 
 
 def plan_edit(profiles, assigned, fan, graphs, offset, label, new_uid):
-    """The CoolerControl writes that give one header new curves: [("put" | "post", profile) ..., ("assign", fan, uid)].
+    """The CoolerControl writes that give one header new curves: [("put" | "post", profile, the uid it replaces or
+    copies) ..., ("assign", fan, uid)].
     graphs are the header's curves in resolve_chains order, offset its overlay's (duty, offset) points or None. A
     profile that changes is edited in place when no other header reaches it, else copied for this one, members first;
     a Mix or Overlay is copied too when a member it holds was. Raises ValueError for points CoolerControl would refuse."""
@@ -308,10 +309,10 @@ def plan_edit(profiles, assigned, fan, graphs, offset, label, new_uid):
         if not changed:
             return uid
         if users.get(uid, set()) <= {fan}:
-            ops.append(("put", new))
+            ops.append(("put", new, uid))
             return uid
         new.update(uid=new_uid(), name=f"{p['name']} · {label}")
-        ops.append(("post", new))
+        ops.append(("post", new, uid))   # with the profile it copies
         return new["uid"]
 
     top = rebuild(assigned[fan])
@@ -487,6 +488,34 @@ class CoolerControl:
             held = json.load(f)
         self.request("PUT", f"/devices/{held['board']}/settings/{held['fan']}/profile", {"profile_uid": held["uid"]})
         os.unlink(self.identify_path)
+
+
+def describe_plan(path, fan, graphs, offset, labels):
+    """What applying these curves to a header would do, from CoolerControl's config.toml, for the confirm dialog:
+    {"fan", "copies": profile names copied for it, "edits": names changed in place, "others": the other fans' labels
+    that keep a copied original, "error"}."""
+    out = {"fan": fan, "copies": [], "edits": [], "others": [], "error": ""}
+    try:
+        with open(path, "rb") as f:
+            config = tomllib.load(f)
+        board = next(uid for uid, name in config["devices"].items() if name == "nct6687")
+        assigned = {f: s["profile_uid"] for f, s in config["device-settings"][board].items() if "profile_uid" in s}
+        profiles = {p["uid"]: p for p in config["profiles"]}
+        ops = plan_edit(profiles, assigned, fan, graphs, offset, labels.get(fan, fan), lambda: "")
+    except (OSError, tomllib.TOMLDecodeError, KeyError, TypeError, ValueError, StopIteration) as e:
+        return dict(out, error=str(e)[:200])
+    copied = {op[2] for op in ops if op[0] == "post"}
+    for op in ops:
+        if op[0] != "assign":
+            out["copies" if op[0] == "post" else "edits"].append(profiles[op[2]].get("name", op[2]))
+    out["others"] = [labels.get(f, f) for f in sorted(assigned) if f != fan and plan_reaches(profiles, assigned[f], copied)]
+    return out
+
+
+def plan_reaches(profiles, uid, wanted, depth=0):
+    """Whether a profile is one of wanted or holds one, through Mix and Overlay members."""
+    members = profiles.get(uid, {}).get("member_profile_uids", []) if depth < 4 else []
+    return uid in wanted or any(plan_reaches(profiles, m, wanted, depth + 1) for m in members)
 
 
 def chain_duty(chain, temps):
@@ -1316,7 +1345,7 @@ def run(board, gpu_led):
                       if line.startswith("model name")), None)
     config_mtime, floor, gpu_curve, curves_ok = refresh_curves(object(), DEFAULT_FLOOR, DEFAULT_GPU_CURVE, False)
     chains, chains_mtime, lag_counts = {}, object(), {}
-    cc, cc_at = CoolerControl(), 0.0
+    cc, cc_at, cc_plan = CoolerControl(), 0.0, None
     cc.submit("recover")   # an Identify the last engine left running flat out
     labels = {}
     cfg, config_errors = parse_config({})
@@ -1418,7 +1447,7 @@ def run(board, gpu_led):
                       "cpu_load": None if s["cpu_load"] is None else round(s["cpu_load"]), "gpu_load": s["gpu_load"],
                       "fans": [dict(f, stalled=f["label"] in stopped)
                                for f in fan_status(s["fans"], chains, {"cpu": s["cpu"], "gpu": s["gpu"]}, lag_counts)],
-                      "gpu_fan": s["gpu_fan"], "cc": cc.state,
+                      "gpu_fan": s["gpu_fan"], "cc": cc.state, "cc_plan": cc_plan,
                       "case": hexcolour(rgb), "gpu_led": hexcolour(gpu_rgb),
                       "x": round(x, 3), "gpu_x": round(gx, 3), "enabled": cfg["enabled"],
                       "dark": dark, "screens_off": dpms.dark, "lights_off": cfg["lightsOff"],
@@ -1493,6 +1522,10 @@ def run(board, gpu_led):
                         cc.submit("apply", msg["fan"], msg.get("graphs"), msg.get("offset"), labels[msg["fan"]])
                     else:
                         cc.submit("identify", msg["fan"])
+                elif cmd == "cc_plan" and msg.get("fan") in labels:
+                    cc_plan = dict(describe_plan(COOLERCONTROL_CONFIG, msg["fan"], msg.get("graphs"), msg.get("offset"),
+                                                 labels), id=msg.get("id"))   # so the panel knows its own answer
+                    status_at = 0.0
                 elif cmd == "cc_restore":
                     cc.submit("restore")
                 elif cmd == "sweep":
