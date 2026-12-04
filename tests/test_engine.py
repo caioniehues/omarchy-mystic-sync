@@ -580,14 +580,15 @@ class EditPlan(unittest.TestCase):
         self.assertEqual(self.plan("fan1", [[(30.0, 40), (65.0, 100)]]), [])
 
     def test_the_plan_names_what_is_copied_and_who_keeps_the_original(self):
-        path = Config().write(cc_config([[40.0, 40], [72.0, 100]], [[40.0, 40], [72.0, 100]]))
+        path = Config().write(cc_config([[40.0, 40], [72.0, 100]], [[40.0, 40], [72.0, 100]])
+                              .replace('fan4 = { profile_uid = "0" }', 'fan4 = { profile_uid = "exhaust" }'))   # a second fan on the overlay
         self.addCleanup(os.unlink, path)
         labels = {f"fan{i}": f"F{i}" for i in range(1, 7)}
         same = [[(40.0, 40), (72.0, 100)]] * 2
         self.assertEqual(engine.describe_plan(path, "fan6", same, [(50.0, -10.0)], labels),
-                         {"fan": "fan6", "copies": [], "edits": ["Exhaust"], "others": [], "error": ""})
+                         {"fan": "fan6", "copies": ["Exhaust"], "edits": [], "others": ["F4"], "error": ""})
         intake = engine.describe_plan(path, "fan3", [same[0], [(45.0, 40), (72.0, 100)]], None, labels)
-        self.assertEqual((intake["copies"], intake["others"]), (["Case_Gpu", "Intake"], ["F5", "F6"]))
+        self.assertEqual((intake["copies"], intake["others"]), (["Case_Gpu", "Intake"], ["F4", "F5", "F6"]))
         self.assertIn("rising", engine.describe_plan(path, "fan1", [[(50.0, 40), (40.0, 100)]], None, labels)["error"])
 
     def test_bad_points_are_refused(self):
@@ -663,6 +664,7 @@ class Roles(unittest.TestCase):
         self.assertEqual([(op[0], op[1]["uid"] if op[0] != "assign" else op[2]) for op in ops],
                          [("post_function", "new0"), ("post", "new1"), ("post", "new2"), ("post", "new3"), ("assign", "new3"),
                           ("assign", "new3")])   # both intake headers
+        self.assertEqual([op[1] for op in ops if op[0] == "assign"], ["fan3", "fan5"])   # never the empty fan4
         self.assertEqual(ops[3][1]["member_profile_uids"], ["new1", "new2"])
 
     def test_a_function_only_the_role_uses_is_changed_in_place(self):
