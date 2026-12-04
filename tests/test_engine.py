@@ -59,7 +59,7 @@ def put(root, rel, text):
 
 class Mapping(unittest.TestCase):
     def test_hue_runs_blue_green_red(self):   # a stop palette since 2026-12-04, so the panel draws what the LEDs show
-        hue = lambda x: engine.paint(x, engine.parse_config({})[0], "hue")  # noqa: E731
+        hue = lambda x: engine.paint(x, engine.parse_config({})[0], "hue")
         self.assertEqual((hue(0.0), hue(0.5), hue(1.0)), ((0, 0, 255), (0, 255, 0), (255, 0, 0)))
         self.assertEqual(engine.hexcolour((26, 64, 255)), "#1a40ff")
 
@@ -347,26 +347,27 @@ class Manifest(unittest.TestCase):
         self.assertEqual(bar["defaults"], plain)
 
 
+NIGHT = {"caseSource": "cpu-temp", "gpuSource": "off", "palette": "dusk", "gpuPalette": "", "effect": "gauge",
+         "brightness": 40}
+
 class Scenes(unittest.TestCase):
-    night = {"caseSource": "cpu-temp", "gpuSource": "off", "palette": "dusk", "gpuPalette": "", "effect": "gauge",
-             "brightness": 40}
 
     def test_a_scene_keeps_the_six_lighting_settings(self):
         cfg, errors = engine.parse_config({"palettes": {"dusk": [[0, "#0000ff"], [1, "#ff0000"]]},
-                                           "scenes": {"night": self.night}})
-        self.assertEqual((cfg["scenes"], errors), ({"night": self.night}, []))
+                                           "scenes": {"night": NIGHT}})
+        self.assertEqual((cfg["scenes"], errors), ({"night": NIGHT}, []))
         self.assertEqual(engine.parse_config({})[0]["scenes"], {})
 
     def test_a_scene_with_a_bad_name_value_or_key_is_ignored(self):
-        bad = {"Night": self.night, "x": dict(self.night, palette="nope"), "y": dict(self.night, brightness=True),
-               "z": {k: v for k, v in self.night.items() if k != "effect"}, "w": dict(self.night, enabled=False)}
+        bad = {"Night": NIGHT, "x": dict(NIGHT, palette="nope"), "y": dict(NIGHT, brightness=True),
+               "z": {k: v for k, v in NIGHT.items() if k != "effect"}, "w": dict(NIGHT, enabled=False)}
         cfg, errors = engine.parse_config({"palettes": {"dusk": [[0, "#0000ff"], [1, "#ff0000"]]}, "scenes": bad})
         self.assertEqual(cfg["scenes"], {})
         self.assertEqual(len(errors), 5)
         self.assertEqual(engine.parse_config({"scenes": []})[1], ["scenes must be a map"])
 
     def test_at_most_eight_scenes(self):
-        scenes = {f"s{i}": dict(self.night, palette="hue") for i in range(engine.MAX_SCENES + 1)}
+        scenes = {f"s{i}": dict(NIGHT, palette="hue") for i in range(engine.MAX_SCENES + 1)}
         cfg, errors = engine.parse_config({"scenes": scenes})
         self.assertEqual((len(cfg["scenes"]), errors), (engine.MAX_SCENES, ["at most 8 scenes allowed"]))
 
