@@ -317,25 +317,73 @@ Panel {
     }
   }
 
-  component SectionHeading: Row {
-    id: heading
+  // A section's first row, as omarchy.monitor draws them: glyph and small-caps label left, its value right.
+  component SectionHeader: Item {
+    id: sectionHeader
     property string icon
     property string text
-    spacing: Style.space(6)
-    Text {
-      textFormat: Text.PlainText
-      color: root.popupText
-      font.family: Style.font.family
-      font.pixelSize: Style.font.bodySmall
-      text: heading.icon
+    property string value
+    default property alias trailing: trailingRow.data
+    width: parent.width
+    implicitHeight: Math.max(headerLabel.implicitHeight, trailingRow.implicitHeight)
+    Row {
+      anchors.left: parent.left
+      anchors.verticalCenter: parent.verticalCenter
+      spacing: Style.space(6)
+      Text {
+        anchors.verticalCenter: parent.verticalCenter
+        textFormat: Text.PlainText
+        color: Qt.darker(root.popupText, 1.4)
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+        text: sectionHeader.icon
+      }
+      PanelSectionHeader {
+        id: headerLabel
+        anchors.verticalCenter: parent.verticalCenter
+        text: sectionHeader.text
+        foreground: root.popupText
+        fontFamily: Style.font.family
+      }
     }
-    Text {
-      textFormat: Text.PlainText
-      color: root.popupText
-      font.family: Style.font.family
-      font.pixelSize: Style.font.bodySmall
-      font.bold: true
-      text: heading.text
+    Row {
+      id: trailingRow
+      anchors.right: parent.right
+      anchors.verticalCenter: parent.verticalCenter
+      spacing: Style.space(8)
+      Text {
+        visible: sectionHeader.value !== ""
+        textFormat: Text.PlainText
+        color: Qt.darker(root.popupText, 1.4)
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+        font.bold: true
+        text: sectionHeader.value
+      }
+    }
+  }
+
+  // Equal-width choices, as omarchy.monitor's scale and refresh rate grids.
+  component ChoiceGrid: Grid {
+    id: choices
+    property var values: []
+    property string labelPrefix
+    property string current
+    signal picked(string value)
+    readonly property real cellWidth: (width - spacing * (columns - 1)) / columns
+    width: parent.width
+    spacing: Style.spacing.xs
+    Repeater {
+      model: choices.values
+      Button {
+        required property string modelData
+        width: choices.cellWidth
+        text: strings.t(choices.labelPrefix + modelData)
+        bordered: true
+        foreground: root.popupText
+        selected: choices.current === modelData
+        onClicked: choices.picked(modelData)
+      }
     }
   }
 
@@ -410,22 +458,26 @@ Panel {
     open: root.opened
     focusTarget: keyCatcher
     contentWidth: panel.fittedContentWidth(Style.space(360))
-    // One frame for every tab, so switching tabs doesn't resize the card; a longer tab scrolls under the tabs.
-    contentHeight: panel.cappedContentHeight(Style.space(620))
+    // One frame for every tab, tall enough for all of Overview, so switching tabs doesn't resize the card;
+    // Compose and Setup scroll under the tabs.
+    contentHeight: panel.cappedContentHeight(Style.space(680))
 
     PanelKeyCatcher {
       id: keyCatcher
       anchors.fill: parent
       onCloseRequested: root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
-      // 1-3 pick a tab; Left/Right (h/l) step through them, as they move along a row in the shell's other panels.
+      // 1-3 pick a tab; Left/Right (h/l) step through them, as they move along a row in the shell's other panels;
+      // Up/Down (j/k) scroll the tab.
       onTextKey: function(text) {
         const option = tabGroup.options[Number(text) - 1]
         if (option) root.activeTab = option.value
       }
-      onMoveRequested: function(dx) {
+      onMoveRequested: function(dx, dy) {
         const n = tabGroup.options.length
         if (dx !== 0) root.activeTab = tabGroup.options[(tabGroup.selectedOptionIndex() + dx + n) % n].value
+        const scroll = scrollArea.ScrollBar.vertical
+        if (dy !== 0) scroll.position = Math.max(0, Math.min(1 - scroll.size, scroll.position + dy * 0.1))
       }
 
       Column {
@@ -471,7 +523,9 @@ Panel {
           color: root.popupText
           font.family: Style.font.family
           font.pixelSize: Style.font.bodySmall
-          text: strings.t("hero.paused")
+          text: root.service ? strings.t("hero.paused")
+            .arg(strings.t("paused.board." + root.service.restBoard))
+            .arg(strings.t("paused.gpu." + root.service.restGpu)) : ""
         }
 
         // Top navigation tabs: Overview / Compose / Setup
@@ -490,13 +544,27 @@ Panel {
         }
       }
 
+      Text {                   // the keys, as jonasbove.devices lists its own under the list
+        id: keyHint
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        horizontalAlignment: Text.AlignHCenter
+        textFormat: Text.PlainText
+        color: Qt.darker(root.popupText, 1.8)
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+        text: strings.t("panel.keys")
+      }
+
       ScrollView {
         id: scrollArea
         anchors.top: pinned.bottom
         anchors.topMargin: Style.space(8)
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.bottom: parent.bottom
+        anchors.bottom: keyHint.top
+        anchors.bottomMargin: Style.space(6)
         clip: true
         ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
 
@@ -513,47 +581,27 @@ Panel {
             width: parent.width
             spacing: Style.space(8)
 
-            // Temps + ambient auto-dim badge
-            Item {
-              width: parent.width
-              height: tempsRow.implicitHeight
-              Row {
-                id: tempsRow
-                spacing: Style.space(12)
-                Text {
-                  textFormat: Text.PlainText
-                  color: root.popupText
-                  font.family: Style.font.family
-                  font.pixelSize: Style.font.subtitle
-                  text: strings.t("popup.cpu").arg(root.service && root.service.cpu !== null
-                    ? Commons.I18n.formatNumber(root.service.cpu, 1) : "--")
-                }
-                Text {
-                  textFormat: Text.PlainText
-                  color: Commons.Color.warning
-                  font.family: Style.font.family
-                  font.pixelSize: Style.font.subtitle
-                  text: strings.t("popup.gpu").arg(root.service && root.service.gpu !== null
-                    ? Commons.I18n.formatNumber(root.service.gpu, 1) : "--")
-                }
+            SectionHeader {
+              icon: "󰔏"
+              text: strings.t("section.temperature")
+              // In the colours of the graph's two lines, so the readings are its legend too.
+              Text {
+                textFormat: Text.PlainText
+                color: root.popupText
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                font.bold: true
+                text: strings.t("popup.cpu").arg(root.service && root.service.cpu !== null
+                  ? Commons.I18n.formatNumber(root.service.cpu, 1) : "--")
               }
-              Rectangle {
-                visible: root.service !== null && root.service.ambientDim !== ""
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                width: dimLabel.implicitWidth + Style.space(10)
-                height: dimLabel.implicitHeight + Style.space(4)
-                radius: Style.cornerRadius
-                color: root.subtleFill
-                Text {
-                  id: dimLabel
-                  anchors.centerIn: parent
-                  textFormat: Text.PlainText
-                  color: root.popupText
-                  font.family: Style.font.family
-                  font.pixelSize: Style.font.caption
-                  text: root.service ? strings.t("popup.ambient." + root.service.ambientDim) : ""
-                }
+              Text {
+                textFormat: Text.PlainText
+                color: Commons.Color.warning
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                font.bold: true
+                text: strings.t("popup.gpu").arg(root.service && root.service.gpu !== null
+                  ? Commons.I18n.formatNumber(root.service.gpu, 1) : "--")
               }
             }
 
@@ -594,6 +642,14 @@ Panel {
                 drawLine(0, root.popupText)
                 drawLine(1, Commons.Color.warning)
               }
+            }
+
+            PanelSeparator { foreground: root.popupText }
+
+            SectionHeader {
+              icon: "󰏘"
+              text: strings.t("section.palette")
+              value: root.service ? root.service.casePalette : ""
             }
 
             // Palette colour scale with Case (bar) and GPU (dot) markers
@@ -655,7 +711,7 @@ Panel {
                 color: root.popupText
                 font.family: Style.font.family
                 font.pixelSize: Style.font.bodySmall
-                text: strings.t("popup.case_source").arg(root.service ? root.service.caseSource : "fans")
+                text: strings.t("popup.case_source").arg(strings.t("source." + (root.service ? root.service.caseSource : "fans")))
               }
               Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
@@ -672,47 +728,7 @@ Panel {
                 color: root.popupText
                 font.family: Style.font.family
                 font.pixelSize: Style.font.bodySmall
-                text: strings.t("popup.gpu_source").arg(root.service ? root.service.gpuSource : "gpu-curve")
-              }
-            }
-
-            // Quick brightness slider + Lights On/Off toggle
-            Row {
-              width: parent.width
-              spacing: Style.space(8)
-              Text {
-                id: brightnessLabel
-                anchors.verticalCenter: parent.verticalCenter
-                textFormat: Text.PlainText
-                color: root.popupText
-                font.family: Style.font.family
-                font.pixelSize: Style.font.bodySmall
-                text: strings.t("popup.brightness").arg(Commons.I18n.formatNumber(Math.round(brightnessSlider.liveValue)))
-              }
-              PanelSlider {
-                id: brightnessSlider
-                anchors.verticalCenter: parent.verticalCenter
-                width: Math.max(Style.space(80), parent.width - brightnessLabel.implicitWidth - lightsBtn.implicitWidth - Style.space(16))
-                height: Style.space(24)
-                bar: root.bar
-                trackColor: root.sliderTrackColor
-                fillColor: root.popupText
-                knobColor: root.popupText
-                minimum: 0
-                maximum: 100
-                step: 5
-                integer: true
-                value: root.service ? root.service.brightness : 100
-                onReleased: function(v) { root.saveSettings({ brightness: Math.round(v) }) }
-              }
-              Button {
-                id: lightsBtn
-                anchors.verticalCenter: parent.verticalCenter
-                text: root.service && root.service.lightsOff ? strings.t("popup.lights_on") : strings.t("popup.lights_off")
-                iconText: root.service && root.service.lightsOff ? "󰛨" : "󰌶"
-                bordered: true
-                foreground: root.popupText
-                onClicked: root.saveSettings({ lightsOff: !(root.service && root.service.lightsOff) })
+                text: strings.t("popup.gpu_source").arg(strings.t("source." + (root.service ? root.service.gpuSource : "gpu-curve")))
               }
             }
 
@@ -764,6 +780,56 @@ Panel {
               }
             }
 
+            PanelSeparator { foreground: root.popupText }
+
+            SectionHeader {
+              icon: "󰃟"
+              text: strings.t("section.brightness")
+              // An ambient dim tells why the LEDs are dimmer than the slider, except while it is dragged.
+              value: brightnessSlider.dragging || !root.service || root.service.ambientDim === ""
+                ? strings.t("popup.percent").arg(Commons.I18n.formatNumber(Math.round(brightnessSlider.liveValue)))
+                : strings.t("popup.ambient." + root.service.ambientDim)
+            }
+
+            Row {
+              width: parent.width
+              spacing: Style.space(8)
+              PanelSlider {
+                id: brightnessSlider
+                anchors.verticalCenter: parent.verticalCenter
+                width: parent.width - lightsBtn.width - parent.spacing
+                height: Style.space(24)
+                bar: root.bar
+                trackColor: root.sliderTrackColor
+                fillColor: root.popupText
+                knobColor: root.popupText
+                minimum: 0
+                maximum: 100
+                step: 5
+                integer: true
+                value: root.service ? root.service.brightness : 100
+                onReleased: function(v) { root.saveSettings({ brightness: Math.round(v) }) }
+              }
+              Button {
+                id: lightsBtn
+                anchors.verticalCenter: parent.verticalCenter
+                text: root.service && root.service.lightsOff ? strings.t("popup.lights_on") : strings.t("popup.lights_off")
+                iconText: root.service && root.service.lightsOff ? "󰛨" : "󰌶"
+                bordered: true
+                foreground: root.popupText
+                onClicked: root.saveSettings({ lightsOff: !(root.service && root.service.lightsOff) })
+              }
+            }
+
+            PanelSeparator { foreground: root.popupText }
+
+            SectionHeader {
+              icon: "󰈐"
+              text: strings.t("section.fans")
+              value: root.service && root.service.fans.length > 2 && root.service.fans[2].duty !== null
+                ? strings.t("popup.intake").arg(Commons.I18n.formatNumber(root.service.fans[2].duty)) : ""
+            }
+
             // Fans with horizontal duty bars
             Column {
               width: parent.width
@@ -771,6 +837,7 @@ Panel {
               Repeater {
                 model: root.service ? root.service.fans : []
                 Item {
+                  id: fanRow
                   required property var modelData
                   width: parent.width
                   height: fanText.implicitHeight + Style.space(4)
@@ -794,13 +861,35 @@ Panel {
                     anchors.leftMargin: Style.space(4)
                     anchors.verticalCenter: parent.verticalCenter
                     textFormat: Text.PlainText
-                    color: root.popupText
+                    color: fanRow.modelData.stalled ? button.activeColor : root.popupText
                     font.family: Style.font.family
                     font.pixelSize: Style.font.bodySmall
                     text: strings.t("popup.fan")
                       .arg(modelData.label)
                       .arg(Commons.I18n.formatNumber(modelData.rpm === null ? 0 : modelData.rpm))
                       .arg(Commons.I18n.formatNumber(modelData.duty === null ? 0 : modelData.duty))
+                  }
+                  Rectangle {          // badged in its row, as storage-drives badges a drive
+                    visible: fanRow.modelData.stalled === true
+                    anchors.right: parent.right
+                    anchors.rightMargin: Style.space(4)
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: stallLabel.implicitWidth + Style.space(8)
+                    height: stallLabel.implicitHeight + Style.space(2)
+                    radius: Style.cornerRadius
+                    color: "transparent"
+                    border.width: 1
+                    border.color: button.activeColor
+                    Text {
+                      id: stallLabel
+                      anchors.centerIn: parent
+                      textFormat: Text.PlainText
+                      color: button.activeColor
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.caption
+                      font.bold: true
+                      text: strings.t("popup.fan.stalled")
+                    }
                   }
                 }
               }
@@ -825,6 +914,8 @@ Panel {
                 }
               }
             }
+
+            PanelSeparator { foreground: root.popupText }
 
             Row {
               spacing: Style.space(8)
@@ -853,6 +944,10 @@ Panel {
             width: parent.width
             spacing: Style.space(8)
 
+            SectionHeader {
+              icon: "󰏫"
+              text: strings.t("section.name")
+            }
             TextField {
               id: nameField
               width: parent.width
@@ -864,7 +959,12 @@ Panel {
               onTextEdited: root.cName = text
             }
 
-            // Blend space selector (OKLCH / HSV / RGB)
+            PanelSeparator { foreground: root.popupText }
+
+            SectionHeader {
+              icon: "󰚠"
+              text: strings.t("section.blend")
+            }
             ButtonGroup {
               width: parent.width
               options: [
@@ -876,6 +976,14 @@ Panel {
               foreground: root.popupText
               fontFamily: Style.font.family
               onChanged: function(v) { root.cSpace = v }
+            }
+
+            PanelSeparator { foreground: root.popupText }
+
+            SectionHeader {
+              icon: "󰢵"
+              text: strings.t("section.stops")
+              value: strings.t("composer.stops_count").arg(Commons.I18n.formatNumber(root.cStops.length))
             }
 
             // Clickable gradient bar (click anywhere to add a stop)
@@ -1148,6 +1256,14 @@ Panel {
               }
             }
 
+            PanelSeparator { foreground: root.popupText }
+
+            SectionHeader {
+              icon: "󰡎"
+              text: strings.t("section.range")
+              value: root.cSource !== "" ? strings.t("source." + root.cSource) : ""
+            }
+
             Flow {                     // the previewed LED's source range, shared by both LEDs on that source
               visible: root.cRange !== null
               width: parent.width
@@ -1205,6 +1321,8 @@ Panel {
                 : strings.t("composer.note.range")
             }
 
+            PanelSeparator { foreground: root.popupText }
+
             Flow {
               width: parent.width
               spacing: Style.space(6)
@@ -1260,47 +1378,35 @@ Panel {
             width: parent.width
             spacing: Style.space(8)
 
-            SectionHeading {
+            SectionHeader {
               icon: "󰈐"
               text: strings.t("setup.case_source")
             }
-            Flow {
-              width: parent.width
-              spacing: Style.space(4)
-              Repeater {
-                model: root.sourceList
-                Button {
-                  required property string modelData
-                  text: modelData
-                  bordered: true
-                  foreground: root.popupText
-                  selected: root.service && root.service.caseSource === modelData
-                  onClicked: root.saveSettings({ caseSource: modelData })
-                }
-              }
+            ChoiceGrid {
+              columns: 3
+              values: root.sourceList
+              labelPrefix: "source."
+              current: root.service ? root.service.caseSource : ""
+              onPicked: function(v) { root.saveSettings({ caseSource: v }) }
             }
 
-            SectionHeading {
-              icon: "󰢮"
+            PanelSeparator { foreground: root.popupText }
+
+            SectionHeader {
+              icon: "󰌨"
               text: strings.t("setup.gpu_source")
             }
-            Flow {
-              width: parent.width
-              spacing: Style.space(4)
-              Repeater {
-                model: root.sourceList
-                Button {
-                  required property string modelData
-                  text: modelData
-                  bordered: true
-                  foreground: root.popupText
-                  selected: root.service && root.service.gpuSource === modelData
-                  onClicked: root.saveSettings({ gpuSource: modelData })
-                }
-              }
+            ChoiceGrid {
+              columns: 3
+              values: root.sourceList
+              labelPrefix: "source."
+              current: root.service ? root.service.gpuSource : ""
+              onPicked: function(v) { root.saveSettings({ gpuSource: v }) }
             }
 
-            SectionHeading {
+            PanelSeparator { foreground: root.popupText }
+
+            SectionHeader {
               icon: "󰏘"
               text: strings.t("setup.gpu_palette")
             }
@@ -1327,7 +1433,9 @@ Panel {
               }
             }
 
-            SectionHeading {
+            PanelSeparator { foreground: root.popupText }
+
+            SectionHeader {
               icon: "󰥛"
               text: strings.t("setup.effect")
             }
@@ -1345,7 +1453,9 @@ Panel {
               onChanged: function(v) { root.saveSettings({ effect: v }) }
             }
 
-            SectionHeading {
+            PanelSeparator { foreground: root.popupText }
+
+            SectionHeader {
               icon: "󱁑"
               text: strings.t("setup.headers")
             }
@@ -1381,41 +1491,46 @@ Panel {
               }
             }
 
-            SectionHeading {
+            PanelSeparator { foreground: root.popupText }
+
+            SectionHeader {
               icon: "󰏤"
-              text: strings.t("setup.rest")
+              text: strings.t("setup.rest_board")
             }
-            Flow {
-              width: parent.width
-              spacing: Style.space(4)
-              Repeater {
-                model: root.boardRests
-                Button {
-                  required property string modelData
-                  text: strings.t("setup.rest.board." + modelData)
-                  bordered: true
-                  foreground: root.popupText
-                  selected: root.service && root.service.restBoard === modelData
-                  onClicked: root.saveSettings({ restBoard: modelData })
-                }
-              }
+            ChoiceGrid {
+              columns: 2
+              values: root.boardRests
+              labelPrefix: "setup.rest.board."
+              current: root.service ? root.service.restBoard : ""
+              onPicked: function(v) { root.saveSettings({ restBoard: v }) }
             }
-            Flow {
+            SectionHeader {
+              icon: "󰏤"
+              text: strings.t("setup.rest_gpu")
+            }
+            ChoiceGrid {
+              columns: 2
+              values: root.gpuRests
+              labelPrefix: "setup.rest.gpu."
+              current: root.service ? root.service.restGpu : ""
+              onPicked: function(v) { root.saveSettings({ restGpu: v }) }
+            }
+            Text {
               width: parent.width
-              spacing: Style.space(4)
-              Repeater {
-                model: root.gpuRests
-                Button {
-                  required property string modelData
-                  text: strings.t("setup.rest.gpu." + modelData)
-                  bordered: true
-                  foreground: root.popupText
-                  selected: root.service && root.service.restGpu === modelData
-                  onClicked: root.saveSettings({ restGpu: modelData })
-                }
-              }
+              wrapMode: Text.WordWrap
+              textFormat: Text.PlainText
+              color: Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.7)
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              text: strings.t("setup.rest_note")
             }
 
+            PanelSeparator { foreground: root.popupText }
+
+            SectionHeader {
+              icon: "󰖔"
+              text: strings.t("setup.ambient")
+            }
             Item {
               width: parent.width
               height: Math.max(nightLabel.implicitHeight, nightSwitch.implicitHeight)

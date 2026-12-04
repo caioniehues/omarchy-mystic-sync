@@ -28,7 +28,7 @@ I²C) from one stdlib-only Python script; no OpenRGB server.
   optionally turns off during fullscreen media playback.
 - A fan that reads 0 rpm for 3 s while CoolerControl drives it (CPU fan, pump, or
   the six-fan splitter, which reports one rpm for all six) turns the bar icon into
-  a warning.
+  a warning and is badged "NOT SPINNING" in the panel's fan list.
 - The keyboard panel (`omarchy-shell caio.thermal-rgb toggle`) opens on a header
   with the live CPU/GPU temperatures and loads and the pause switch, over three tabs
   (`Overview` / `Compose` / `Setup`): a 60 s CPU/GPU thermal sparkline,
@@ -90,7 +90,7 @@ mystic-sync units) at the same time: they would fight over the colours.
 ## Usage
 
 - Left click: open the panel. Middle click: lights off/on.
-- In the panel: `1`, `2`, `3` or Left/Right (`h`/`l`) switch tabs, Esc closes.
+- In the panel: `1`, `2`, `3` or Left/Right (`h`/`l`) switch tabs, Up/Down (`j`/`k`) scroll, Esc closes.
 - IPC, for keybinds and scripts (`omarchy-shell caio.thermal-rgb <method>`):
   `open`, `close`, `toggle`, `pause`, `resume`, `togglePause`, `lightsOff`
   (toggles), and `status` (JSON: temperatures, loads, LED colours, health).

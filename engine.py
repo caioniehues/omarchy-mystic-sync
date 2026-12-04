@@ -1091,7 +1091,8 @@ def run(board, gpu_led):
             stopped = stalled(s["fans"], stall_counts, floor)
             status = {"cpu": s["cpu"], "gpu": s["gpu"], "hot": max(temps) if temps else None,
                       "cpu_load": None if s["cpu_load"] is None else round(s["cpu_load"]), "gpu_load": s["gpu_load"],
-                      "fans": s["fans"], "case": hexcolour(rgb), "gpu_led": hexcolour(gpu_rgb),
+                      "fans": [dict(f, stalled=f["label"] in stopped) for f in s["fans"]],
+                      "case": hexcolour(rgb), "gpu_led": hexcolour(gpu_rgb),
                       "x": round(x, 3), "gpu_x": round(gx, 3), "enabled": cfg["enabled"],
                       "dark": dark, "screens_off": dpms.dark, "lights_off": cfg["lightsOff"],
                       "brightness": cfg["brightness"], "ambient_dim": ambient_dim,
