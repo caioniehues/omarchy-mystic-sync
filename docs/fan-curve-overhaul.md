@@ -1,6 +1,8 @@
 # Fan curve overhaul: plan
 
-Status: plan only; nothing is built yet. The decisions were made with Caio on 2026-12-04 (two question rounds).
+Status: built and verified live, 2026-12-04 (commits `23762c5` to `13d9b6b`); see "Outcome" below for where the
+build left this plan. The plan below is kept as it was written. The decisions were made with Caio on 2026-12-04
+(two question rounds, a third for the additions).
 Evidence labels: [D] checked directly · [I] inferred · [U] unverified.
 
 ## Decisions
@@ -15,6 +17,28 @@ Evidence labels: [D] checked directly · [I] inferred · [U] unverified.
 | Approved hardware writes | Apply edits after a confirm dialog · restore the snapshot taken before the first edit · Identify (one fan at 100 % for 4 s) |
 | Presets | Silent and Balanced come from CoolerControl's `POST /profiles/generate`. Switching is from the panel only; Modes are not mapped to power profiles |
 | Extras | `?` key sheet · `Curve.js` tested with Node · GPU fan shown read-only · bars and dots fill from 0 when the panel opens |
+| Added after phase 2 | A preset per role · per-role tuning (response, hysteresis, steps, smoothing) · pressure · hold a speed · LED sources per role over each curve's range · LED preview while editing · palette per preset · Modes kept by Thermal RGB · role settings in Setup · one Restore for everything |
+
+## Outcome
+
+Every phase shipped, plus the additions above. Where the build differs from the plan:
+
+- **Presets are two choices, not one per role.** CoolerControl 5.1.1 refuses different presets for intake and
+  exhaust (`profile_generation/mod.rs`, `validate_case_preset_coupling`), so Setup offers CPU cooler and Case fans.
+- **Modes are made on demand,** one per preset pair, named `Thermal RGB · CPU … · Case …`, instead of a saved
+  "Performance" Mode up front (phase 3.2). Generate reuses entities by name, so Performance created nothing new.
+- **Preset switching lives in Setup → FAN PRESETS,** not in the wide-view or Overview headers (phase 3.3).
+- **Restore covers functions, custom sensors and Modes** too, and re-activates the Mode that was active before.
+- **The pump stays a CPU cooler** (`CpuCooler` for fan1 and fan2), as it shares that profile today (phase 3.1).
+- **Temperature is moved by key with `[` `]`** (`{` `}` by 5); ↑↓ with Shift steps duty by 5 through the host's
+  `shiftHeld`.
+- **Max step down is set with its minimum:** CoolerControl ignores `step_size_max_decreasing` while
+  `step_size_min_decreasing` is 0 (`engine/processors/functions.rs`, `determine_step_sizes`).
+- **Stall detection uses each role's lowest duty,** so CPU fans under Balanced or Silent are checked below 40 %.
+
+Verified live: apply, identify and restore on System Fan #4; a preset switch, pressure, intake tuning and a hold,
+then a Restore that matched every field of the state before; a preset switch clicked in the panel. Not verified
+live: dragging with the mouse, Shift with ↑↓, the LED preview, palette per preset, and a real stall.
 
 ## Facts this plan rests on
 
@@ -158,17 +182,22 @@ Evidence labels: [D] checked directly · [I] inferred · [U] unverified.
 | `?` sheet from one key list | omadocker `ShortcutSheet` | 1.6 |
 | Confirm dialog naming exactly what changes; daemon errors shown word for word | omadocker prune/remove | 2.4, 2.5 |
 
-## Unknowns to settle before the step that needs them
+## Unknowns to settle before the step that needs them (settled)
 
-- `/profiles/generate` request body (phase 3.1).
-- Whether copying a profile inside an active Mode needs the Mode updated (phase 3.4).
-- Whether activating a Mode rewrites `config.toml` device-settings, which the read path relies on (phase 3.3).
-- Shift and other modifiers in `PanelKeyCatcher` (phase 2.3).
-- Whether `gpu_od/fan_ctrl/fan_curve` is readable without root (phase 1.3).
+- `/profiles/generate` request body (phase 3.1): [D] `assignments` (device, channel, `kind`), `key_temps`,
+  `global_preset`, `preset_overrides` (`profile_generation/mod.rs:89-129` at tag 5.1.1); the daemon accepted it live
+  and persisted nothing.
+- Whether copying a profile inside an active Mode needs the Mode updated (phase 3.4): [D] yes, and more: any header
+  change clears the active Mode. The engine reads the active Mode before writing and `PUT /modes/{uid}/settings`
+  after, which makes it active again (`modes.rs:481-500`).
+- Whether activating a Mode rewrites `config.toml` device-settings (phase 3.3): [D] yes; the status line read the
+  new profiles from `config.toml` after each switch.
+- Shift and other modifiers in `PanelKeyCatcher` (phase 2.3): [D] it exposes `shiftHeld` (source); not tried live.
+- Whether `gpu_od/fan_ctrl/fan_curve` is readable without root (phase 1.3): [D] yes; every point reads `0C 0%`.
 
 ## Checks for every commit
 
-- `python3 -B -I -m unittest discover -s tests`, plus `node tests/run.js` from phase 2.
+- `python3 -B -I -m unittest discover -s tests`, plus `node tests/js/curve.test.js` from phase 2.
 - `omarchy plugin validate "$PWD"`; qmllint through the `/tmp/qs-import` shim (only the QObject-typing warnings).
 - `omarchy-restart-shell`, then `qs log` free of Thermal RGB errors, then a live capture of the touched views.
 - `check.py` (antialgorithm), README, NOTES and i18n updated in the same commit.
