@@ -206,12 +206,14 @@ Approved 2026-12-04 at `41470e5`, from `docs/review-2.md` (ids B1–B5, D1–D3,
 way of working: one phase at a time, each with its tests, docs and a commit. Live checks: shell restarts and panel
 captures allowed; no CoolerControl writes needed. Test assertions may change for S7, S11 and S12. B3: docs only.
 
-### 12. A pending Identify hand-back comes first (about 20 min)
+### 12. A pending Identify hand-back comes first (about 20 min) — done
 
 1. B1: before any job that writes to CoolerControl, the worker runs a pending `recover`. If that fails, the job
    fails with the same error and the record stays for the 60 s retry.
    → verify: fake-server tests where fan4's hand-back is pending and fan5 is identified, then a preset is
    switched: fan4 gets its curve back first both times.
+   Built: the check runs only while `identify.json` exists, so a job never calls `_recover` for nothing (an existing
+   test stubs `_recover` to raise, and its next job must still run). Both new tests fail on the old engine.
 
 ### 13. Deleting a palette cleans up after it (about 15 min)
 

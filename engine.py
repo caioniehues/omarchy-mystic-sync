@@ -595,7 +595,9 @@ class CoolerControl:
         job, args = self.jobs.get()
         self.state = dict(self.state, busy=True, error="")
         try:
-            getattr(self, "_" + job)(*args)
+            if job not in ("check", "set_token", "recover") and os.path.exists(self.identify_path):
+                self._recover()   # a fan an Identify left flat out goes back first: a write would replace its record
+            getattr(self, "_" + job)(*args)   # (a second Identify) or be undone by its retry (a Mode)
         except Exception as e:  # noqa: BLE001 - the worker's boundary: one surprise (StopIteration, IncompleteRead) must not end it
             self.state = dict(self.state, error=(str(e) or type(e).__name__)[:200])
         finally:
@@ -908,7 +910,7 @@ class CoolerControl:
 
     def _recover(self):
         """Puts back the curve, and the Mode, of a fan an Identify left flat out (the engine stopped mid-way). A failure
-        keeps identify.json, and the engine tries again every minute."""
+        keeps identify.json, and the engine tries again every minute and before the next write job."""
         if not os.path.exists(self.identify_path):
             return
         with open(self.identify_path) as f:

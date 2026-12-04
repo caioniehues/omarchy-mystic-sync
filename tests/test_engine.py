@@ -902,6 +902,28 @@ class CoolerControlClient(unittest.TestCase):
         self.assertEqual(self.cc.assigned["fan6"], "exhaust")
         self.assertFalse(os.path.exists(path))
 
+    def test_a_pending_hand_back_runs_before_another_identify(self):   # its record used to be written over
+        engine.IDENTIFY_SECONDS = 0
+        self.addCleanup(setattr, engine, "IDENTIFY_SECONDS", 4)
+        os.makedirs(os.path.join(self.dir, "state"))
+        path = os.path.join(self.dir, "state", "identify.json")
+        with open(path, "w") as f:
+            json.dump({"board": "board", "fan": "fan4", "uid": "exhaust", "mode": None}, f)
+        self.cc.assigned["fan4"], self.cc.read_only = "manual 100", True
+        self.client.submit("set_token", self.cc.token)
+        self.client.submit("identify", "fan5")   # CoolerControl still refuses: nothing else runs, the record stays
+        self.assertIn("403", self.run_jobs()["error"])
+        self.assertEqual((self.cc.assigned["fan4"], self.cc.assigned["fan5"], os.path.exists(path)),
+                         ("manual 100", "exhaust", True))
+        self.cc.read_only, self.cc.requests = False, []
+        self.client.submit("identify", "fan5")
+        self.assertEqual(self.run_jobs()["error"], "")
+        self.assertEqual((self.cc.assigned["fan4"], self.cc.assigned["fan5"], os.path.exists(path)),
+                         ("exhaust", "exhaust", False))
+        puts = [p for m, p, b in self.cc.requests if m == "PUT"]
+        self.assertEqual(puts, ["/devices/board/settings/fan4/profile", "/devices/board/settings/fan5/manual",
+                                "/devices/board/settings/fan5/profile"])
+
 
 class CoolerControlRoles(unittest.TestCase):
     """Presets, per-role tuning and holding a fixed speed, all undone by one Restore."""
@@ -1037,6 +1059,17 @@ class CoolerControlRoles(unittest.TestCase):
         self.client.submit("game_start", "loud")
         self.assertIn("release the held fans first", self.run_jobs()["error"])
         self.assertEqual((self.cc.assigned["fan1"], os.path.exists(self.client.game_path)), ("manual 60", False))
+
+    def test_a_mode_switched_to_is_not_undone_by_a_pending_hand_back(self):
+        self.modes()
+        os.makedirs(os.path.dirname(self.client.identify_path), exist_ok=True)
+        with open(self.client.identify_path, "w") as f:   # fan4's hand-back failed while "quiet" was active
+            json.dump({"board": "board", "fan": "fan4", "uid": "exhaust", "mode": "quiet"}, f)
+        self.cc.assigned["fan4"], self.cc.active = "manual 100", None
+        self.client.submit("game_start", "loud")
+        self.client.submit("recover")   # the 60 s retry, after the switch
+        self.assertEqual(self.run_jobs()["error"], "")
+        self.assertEqual((self.cc.active, self.cc.assigned["fan1"], self.cc.assigned["fan4"]), ("loud", "manual 100", "exhaust"))
 
     def test_the_cpu_cooler_is_never_held_below_its_curve(self):
         self.client.submit("hold", "cpu", 40, 55)
