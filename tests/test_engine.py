@@ -18,6 +18,15 @@ CAPTURED_ENABLE = bytes.fromhex(
     "000028000000800001000000280000008000010000002800000080000100000028000000800001000000"
     "280000008000010000002a000000800000")
 
+# Frame 6471 of docs/usb/mystic-layout-resting.pcapng: the report that left the board running its own Rainbow wave
+# (checked by eye, 2026-12-04).
+CAPTURED_RESTING = bytes.fromhex(
+    "521a0000000800000000001a0000002a00000000001a0000002a00000000001a00000029000000000028"
+    "1a000000290000000000281a000000290000008200781a0000002800000000001a000000a90000003f00"
+    "1a0000002800000000001a0000002800000000001a0000002800000000001a0000002800000000001a00"
+    "00002800000000001a0000002800000000001a0000002800000000001a0000002800000000001a000000"
+    "2800000000001a0000002a000000000000")
+
 
 def put(root, rel, text):
     path = os.path.join(root, rel)
@@ -50,6 +59,16 @@ class Mapping(unittest.TestCase):
 class Packets(unittest.TestCase):
     def test_enable_packet_matches_capture(self):
         self.assertEqual(engine.enable_packet(), CAPTURED_ENABLE)
+
+    def test_resting_packet_matches_capture(self):
+        self.assertEqual(engine.resting_packet(), CAPTURED_RESTING)
+
+    def test_board_info_from_serial_and_firmware_replies(self):
+        # The replies to 01 B0 / 01 B6 seen on the MS-7E26 ("firmware query" in mystic-layout-resting.pcapng)
+        ap, ld = bytes.fromhex("015a03") + b"\xcc" * 61, bytes.fromhex("015a15") + b"\xcc" * 61
+        self.assertEqual(engine.board_info("HID_UNIQ=7E2623032403\n", ap, ld), "MS-7E26 · AP/LD 0.3 / 1.5")
+        self.assertEqual(engine.board_info("HID_UNIQ=7E2623032403\n", None, None), "MS-7E26")
+        self.assertEqual(engine.board_info("", None, None), "")
 
     def test_frame_fills_all_240_slots(self):
         f = engine.frame((1, 2, 3))
@@ -165,6 +184,42 @@ class Sources(unittest.TestCase):
         self.assertEqual(level("cpu-load"), 0.25)
         self.assertIsNone(level("gpu-load"))
 
+    def test_ranges_hottest_busiest_and_off(self):
+        ranges = {"cpu-temp": [60, 70], "gpu-temp": [60, 70], "cpu-load": [0, 100], "gpu-load": [0, 100]}
+        level = lambda src: engine.source_level(src, self.S, 30, [], ranges)
+        self.assertEqual(level("cpu-temp"), 0.5)
+        self.assertEqual(level("hottest"), 1.0)          # GPU 70 °C is at the top of its range
+        self.assertEqual(level("busiest"), 0.25)         # GPU load unreadable: CPU alone
+        self.assertIsNone(engine.source_level("busiest", dict(self.S, cpu_load=None), 30, [], ranges))
+        self.assertIsNone(level("off"))
+
+
+class Smoothing(unittest.TestCase):
+    def run_for(self, x, target, seconds):
+        for _ in range(round(seconds * engine.FPS)):
+            x = engine.smooth(x, target, 1 / engine.FPS)
+        return x
+
+    def test_heat_shows_at_once_and_cooling_drifts(self):
+        self.assertGreater(self.run_for(0.0, 1.0, 0.25), 0.95)
+        self.assertGreater(self.run_for(1.0, 0.0, 0.25), 0.7)
+        self.assertEqual(engine.smooth(None, 0.4, 0.1), 0.4)
+
+
+class Headers(unittest.TestCase):
+    CASE, GPU = [(1, 1, 1)] * 240, [(2, 2, 2)] * 240
+
+    def test_default_routing_keeps_the_case_frame(self):
+        self.assertEqual(engine.route_headers(self.CASE, self.GPU, engine.DEFAULT_CONFIG["headers"]), self.CASE)
+
+    def test_each_header_takes_its_own_slots(self):
+        out = engine.route_headers(self.CASE, self.GPU,
+                                   {"JRGB1": "off", "JRGB2": "case", "JRAINBOW1": "gpu", "JRAINBOW2": "case"})
+        self.assertEqual(out[0], (0, 0, 0))
+        self.assertEqual(out[1], (1, 1, 1))
+        self.assertEqual(out[2:42], [(2, 2, 2)] * 40)
+        self.assertEqual(out[42:], [(1, 1, 1)] * 198)
+
 
 class Palettes(unittest.TestCase):
     def test_stops_blend_and_clamp(self):
@@ -248,6 +303,20 @@ class ConfigCommand(unittest.TestCase):
         cfg, errors = engine.parse_config({"lightsOff": "yes"})
         self.assertFalse(cfg["lightsOff"])
         self.assertEqual(errors, ["lightsOff must be a boolean"])
+
+    def test_enabled_ranges_and_headers(self):
+        cfg, errors = engine.parse_config({"enabled": False, "ranges": {"cpu-temp": [50, 80]},
+                                           "headers": {"JRAINBOW1": "gpu", "JRGB2": "off"}})
+        self.assertEqual(errors, [])
+        self.assertFalse(cfg["enabled"])
+        self.assertEqual(cfg["ranges"], dict(engine.DEFAULT_CONFIG["ranges"], **{"cpu-temp": [50, 80]}))
+        self.assertEqual(cfg["headers"], dict(engine.DEFAULT_CONFIG["headers"], JRAINBOW1="gpu", JRGB2="off"))
+        cfg, bad = engine.parse_config({"enabled": "no", "headers": {"JCORSAIR": "case", "JRAINBOW2": "both"},
+                                        "ranges": {"cpu-temp": [80, 50], "fans": [0, 1], "gpu-load": [0, 150]}})
+        self.assertEqual(len(bad), 6)
+        self.assertEqual((cfg["enabled"], cfg["ranges"], cfg["headers"]),
+                         (True, engine.DEFAULT_CONFIG["ranges"], engine.DEFAULT_CONFIG["headers"]))
+        self.assertEqual(engine.parse_config({"ranges": 5})[1], ["ranges must be a map"])
 
     def test_refresh_curves_loads_on_first_call_and_caches_by_mtime(self):
         path = Config().write('[[profiles]]\nuid = "p_case_cpu"\nspeed_profile = [[0.0, 25], [90.0, 100]]\n'
@@ -410,9 +479,18 @@ class BoardWrites(unittest.TestCase):
         self.board.fd = 99
         self.sent = []
         self.board._send = self.sent.append
+        self.addCleanup(setattr, engine.os, "close", engine.os.close)
+        engine.os.close = lambda fd: None
 
     def colours(self):
         return [tuple(p[5:8]) for p in self.sent]
+
+    def test_rest_hands_the_board_its_rainbow_until_the_next_frame(self):
+        self.board.rest()
+        self.assertEqual(self.sent, [engine.resting_packet()] * 2)
+        self.assertIsNone(self.board.fd)
+        self.board.rest()                                # already resting: nothing to send
+        self.assertEqual(len(self.sent), 2)
 
     def test_one_step_changes_wait_for_the_refresh(self):
         for rgb in ((0, 222, 199), (0, 221, 199), (0, 222, 199), (0, 220, 199)):
@@ -489,6 +567,13 @@ class NitroGlowWrites(unittest.TestCase):
         self.assertEqual(self.writes, [bytes((0x27, 36))])
         regs[0x27] = 36
         self.assertEqual(self.dev.restore(), [])
+
+    def test_rest_runs_the_chips_own_rainbow(self):
+        self.addCleanup(setattr, engine.os, "close", engine.os.close)
+        engine.os.close = lambda fd: None
+        self.dev.rest()
+        self.assertEqual(self.writes, [bytes((0x15, 100)), bytes((0x10, 0))])
+        self.assertIsNone(self.dev.fd)
 
 
 if __name__ == "__main__":

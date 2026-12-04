@@ -1,0 +1,1345 @@
+import QtQuick
+import QtQuick.Controls
+import qs.Commons
+import qs.Commons as Commons
+import qs.Ui
+
+// Thermal RGB: the bar icon shows the hottest temperature in the live case colour; the panel shows the readings and
+// owns the settings. The engine runs in Service.qml. IPC: omarchy-shell caio.thermal-rgb open|close|toggle
+Panel {
+  id: root
+  moduleName: "caio.thermal-rgb"
+  ipcTarget: "caio.thermal-rgb"
+  implicitWidth: button.implicitWidth
+  implicitHeight: button.implicitHeight
+
+  readonly property var service: bar && bar.shell ? bar.shell.serviceFor(moduleName) : null
+  readonly property var health: service ? service.health : ({})
+  readonly property bool warn: !service || !service.healthy
+  readonly property color foregroundColor: bar ? bar.barForeground : Commons.Color.foreground
+  readonly property color popupText: Commons.Color.popups.text
+  readonly property color sliderTrackColor: Qt.rgba(popupText.r, popupText.g, popupText.b, 0.25)
+  readonly property color subtleFill: Qt.rgba(popupText.r, popupText.g, popupText.b, 0.12)
+
+  // The live case colour, typed as a colour so its channels can be read.
+  readonly property color caseColour: service && !service.paused && !service.dark && service.caseColor !== ""
+    ? service.caseColor : foregroundColor
+
+  // Pulled toward the bar text, so it stays readable on any theme.
+  readonly property color ink: Qt.rgba(caseColour.r * 0.72 + foregroundColor.r * 0.28,
+                                       caseColour.g * 0.72 + foregroundColor.g * 0.28,
+                                       caseColour.b * 0.72 + foregroundColor.b * 0.28, 1)
+
+  readonly property var problems: {
+    var out = []
+    if (!service) out.push(strings.t("health.service"))
+    else if (!service.engineRunning) {
+      out.push(strings.t("health.engine").arg(service.lastError !== "" ? service.lastError : strings.t("health.engine.crashed")))
+    }
+    for (var key in health)
+      if (health[key] !== "ok" && health[key] !== "defaults")
+        out.push(strings.t("health." + key).arg(health[key]))
+    if (service && service.resetError !== "")
+      out.push(strings.t("health.reset").arg(service.resetError))
+    if (service && service.configErrors.length)
+      out.push(strings.t("health.config").arg(service.configErrors.join("; ")))
+    return out
+  }
+
+  // The engine owns the settings' meaning; the widget only forwards them.
+  function pushConfig() { if (service) service.configure(settings) }
+  onSettingsChanged: pushConfig()
+  onServiceChanged: pushConfig()
+
+  function saveSettings(change) {
+    if (!bar || !bar.shell || typeof bar.shell.updateEntryInline !== "function") return
+    var entry = { id: moduleName }
+    for (var key in settings) if (key !== "id") entry[key] = settings[key]
+    for (var k in change) {
+      if (change[k] === undefined) delete entry[k]
+      else entry[k] = change[k]
+    }
+    bar.shell.updateEntryInline(moduleName, entry)
+  }
+
+  readonly property var palettes: service ? service.palettes : ({})
+  readonly property var paletteNames: Object.keys(palettes)
+  readonly property var builtinPalettes: ["hue", "omarchy", "thermal", "ice-fire", "traffic", "violet"]
+  readonly property var sourceList: ["fans", "gpu-curve", "cpu-temp", "gpu-temp", "cpu-load", "gpu-load", "hottest", "busiest", "off"]
+  readonly property var headerList: ["JRAINBOW1", "JRAINBOW2", "JRGB1", "JRGB2"]
+  // Colours that look the same on both fan models (README, "Mixed fan models").
+  readonly property var matchedColors: ["#ff0000", "#00ff00", "#0000ff", "#5a00ff", "#b400ff", "#ff00ff"]
+  readonly property int maxCustomPalettes: 12
+
+  // ---- colour math (mirrors engine.py: rgb, hsv, oklch) ----
+  function hex(r, g, b) {
+    return "#" + [r, g, b].map(function(v) { return ("0" + Math.max(0, Math.min(255, Math.round(v))).toString(16)).slice(-2) }).join("")
+  }
+  function parseRgb(h) {
+    return [parseInt(h.substr(1, 2), 16), parseInt(h.substr(3, 2), 16), parseInt(h.substr(5, 2), 16)]
+  }
+  function rgbToHsv(r, g, b) {
+    r /= 255; g /= 255; b /= 255
+    var mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn, h = 0
+    if (d > 1e-6) {
+      if (mx === r) h = ((g - b) / d + (g < b ? 6 : 0)) / 6
+      else if (mx === g) h = ((b - r) / d + 2) / 6
+      else h = ((r - g) / d + 4) / 6
+    }
+    return [h, mx === 0 ? 0 : d / mx, mx]
+  }
+  function hsvToRgb(h, s, v) {
+    h = ((h % 1) + 1) % 1
+    var i = Math.floor(h * 6), f = h * 6 - i, p = v * (1 - s), q = v * (1 - f * s), t = v * (1 - (1 - f) * s)
+    var m = [[v, t, p], [q, v, p], [p, v, t], [p, q, v], [t, p, v], [v, p, q]][i % 6]
+    return [Math.round(m[0] * 255), Math.round(m[1] * 255), Math.round(m[2] * 255)]
+  }
+  function srgbToLin(c) { c /= 255; return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4) }
+  function linToSrgb(c) {
+    c = Math.max(0, Math.min(1, c))
+    return Math.max(0, Math.min(255, Math.round((c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055) * 255)))
+  }
+  function cbrt(x) { return x < 0 ? -Math.pow(-x, 1 / 3) : Math.pow(x, 1 / 3) }
+  function rgbToOklab(c) {
+    var r = srgbToLin(c[0]), g = srgbToLin(c[1]), b = srgbToLin(c[2])
+    var l = cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
+    var m = cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
+    var s = cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
+    return [0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+            1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+            0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s]
+  }
+  function oklabToRgb(L, a, b) {
+    var l = Math.pow(L + 0.3963377774 * a + 0.2158037573 * b, 3)
+    var m = Math.pow(L - 0.1055613458 * a - 0.0638541728 * b, 3)
+    var s = Math.pow(L - 0.0894841775 * a - 1.2914855480 * b, 3)
+    return [linToSrgb(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s),
+            linToSrgb(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s),
+            linToSrgb(-0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s)]
+  }
+  function lerpAngle(h0, h1, f, period) {
+    var d = ((h1 - h0 + period / 2) % period + period) % period - period / 2
+    return ((h0 + d * f) % period + period) % period
+  }
+  function blendRgb(c0, c1, f, space) {
+    if (f <= 0) return c0
+    if (f >= 1) return c1
+    if (space === "hsv") {
+      var a = rgbToHsv(c0[0], c0[1], c0[2]), b = rgbToHsv(c1[0], c1[1], c1[2])
+      if (a[1] < 1e-4) a[0] = b[0]; else if (b[1] < 1e-4) b[0] = a[0]
+      return hsvToRgb(lerpAngle(a[0], b[0], f, 1), a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f)
+    }
+    if (space === "oklch") {
+      var la = rgbToOklab(c0), lb = rgbToOklab(c1)
+      var ca = Math.sqrt(la[1] * la[1] + la[2] * la[2]), cb = Math.sqrt(lb[1] * lb[1] + lb[2] * lb[2])
+      var ha = Math.atan2(la[2], la[1]), hb = Math.atan2(lb[2], lb[1])
+      if (ca < 1e-4) ha = hb; else if (cb < 1e-4) hb = ha
+      var L = la[0] + (lb[0] - la[0]) * f, C = ca + (cb - ca) * f, h = lerpAngle(ha, hb, f, 2 * Math.PI)
+      return oklabToRgb(L, C * Math.cos(h), C * Math.sin(h))
+    }
+    return [c0[0] + (c1[0] - c0[0]) * f, c0[1] + (c1[1] - c0[1]) * f, c0[2] + (c1[2] - c0[2]) * f]
+  }
+  function sample(pal, t) {
+    var stops = Array.isArray(pal) ? pal : (pal && pal.stops ? pal.stops : null)
+    var space = pal && pal.space ? pal.space : "rgb"
+    if (!stops || !stops.length) return "#000000"
+    t = Math.max(0, Math.min(1, t))
+    for (var i = 1; i < stops.length; i++) {
+      if (t <= stops[i][0]) {
+        var a = stops[i - 1], b = stops[i], f = b[0] === a[0] ? 0 : (t - a[0]) / (b[0] - a[0])
+        var rgb = blendRgb(parseRgb(a[1]), parseRgb(b[1]), f, space)
+        return hex(rgb[0], rgb[1], rgb[2])
+      }
+    }
+    return stops[stops.length - 1][1]
+  }
+  function paletteAt(x) { return sample(palettes[service ? service.palette : "hue"], x) }
+
+  // ---- popup navigation & composer state ----
+  property string activeTab: "overview"   // "overview" | "compose" | "setup"
+  property string cName: ""
+  property string cSpace: "oklch"
+  property var cStops: []                 // [[position 0..1, "#rrggbb"], ...], first at 0, last at 1
+  property int cSel: -1
+  property string cLed: "case"
+  property string cError: ""
+  readonly property bool cMiddle: cSel > 0 && cSel < cStops.length - 1
+  readonly property var cHsv: {
+    if (cSel >= 0 && cSel < cStops.length && cStops[cSel]) {
+      var rgb = parseRgb(cStops[cSel][1])
+      return rgbToHsv(rgb[0], rgb[1], rgb[2])
+    }
+    return [0, 1, 1]
+  }
+  // Stops are stored 0..1 and shown in the units of the previewed LED's source, as mystic-sync's composer did:
+  // degrees or load across its range, fan duty from the curve's floor, and % of range for hottest/busiest/off.
+  readonly property string cSource: service ? (cLed === "gpu" ? service.gpuSource : service.caseSource) : ""
+  readonly property var cRange: service && service.ranges[cSource] !== undefined ? service.ranges[cSource] : null
+  readonly property string cUnit: cRange ? (cSource.indexOf("temp") >= 0 ? "temp" : "load")
+    : (cSource === "fans" || cSource === "gpu-curve") ? "duty" : "range"
+  readonly property var cSpan: cRange ? cRange : (cUnit === "duty" ? [service.floor, 100] : [0, 100])
+  function posLabel(p) {
+    return strings.t("composer.unit." + cUnit).arg(Commons.I18n.formatNumber(Math.round(cSpan[0] + p * (cSpan[1] - cSpan[0]))))
+  }
+  function saveRange(lo, hi) {
+    var ranges = JSON.parse(JSON.stringify(settings.ranges || {}))
+    ranges[cSource] = [lo, hi]
+    saveSettings({ ranges: ranges })
+  }
+  function saveHeader(name, route) {
+    var headers = JSON.parse(JSON.stringify(settings.headers || {}))
+    headers[name] = route
+    saveSettings({ headers: headers })
+  }
+
+  function loadPalette(name, forceDuplicate) {
+    var pal = palettes[name]
+    if (!pal) return
+    var stops = Array.isArray(pal) ? pal : pal.stops
+    cStops = stops.map(function(s) { return [s[0], s[1]] })
+    cSpace = pal.space || "oklch"
+    cName = (forceDuplicate || builtinPalettes.indexOf(name) >= 0) ? (name + "-2").slice(0, 24) : name
+    if (typeof nameField !== "undefined") nameField.text = cName
+    cError = ""
+    select(-1)
+  }
+  function syncHexField() {
+    if (typeof hexField === "undefined") return
+    if (cSel >= 0 && cSel < cStops.length && cStops[cSel]) hexField.text = cStops[cSel][1]
+  }
+  function select(i) {
+    cSel = i
+    syncHexField()
+    pushPreview()
+  }
+  function pushPreview() {
+    if (service) service.preview(cLed, opened && activeTab === "compose" && cSel >= 0 && cStops[cSel] ? cStops[cSel][1] : "")
+  }
+  function editStop(i, pos, color, fromHexInput) {
+    var s = cStops.slice()
+    s[i] = [pos, color]
+    cStops = s
+    if (!fromHexInput) syncHexField()
+    pushPreview()
+  }
+  function setHsv(h, s, v) {
+    if (cSel < 0 || !cStops[cSel]) return
+    var rgb = hsvToRgb(h, s, v)
+    editStop(cSel, cStops[cSel][0], hex(rgb[0], rgb[1], rgb[2]))
+  }
+  function addStopAt(pos) {
+    if (cStops.length >= 8) return
+    var p = Math.round(Math.max(0.02, Math.min(0.98, pos)) * 100) / 100
+    var idx = cStops.length - 1
+    for (var k = 1; k < cStops.length; k++) {
+      if (p < cStops[k][0]) { idx = k; break }
+    }
+    var col = sample({ space: cSpace, stops: cStops }, p)
+    var next = cStops.slice()
+    next.splice(idx, 0, [p, col])
+    cStops = next
+    select(idx)
+  }
+  function removeStopAt(idx) {
+    if (idx <= 0 || idx >= cStops.length - 1) return
+    var s = cStops.slice()
+    s.splice(idx, 1)
+    cStops = s
+    select(-1)
+  }
+  function savePalette() {
+    if (!/^[a-z0-9-]{1,24}$/.test(cName) || builtinPalettes.indexOf(cName) >= 0) {
+      cError = strings.t("composer.bad_name")
+      return
+    }
+    var custom = settings.palettes && typeof settings.palettes === "object" ? JSON.parse(JSON.stringify(settings.palettes)) : {}
+    if (custom[cName] === undefined && Object.keys(custom).length >= maxCustomPalettes) {
+      cError = strings.t("composer.too_many")
+      return
+    }
+    custom[cName] = { space: cSpace, stops: cStops }
+    cError = ""
+    saveSettings({ palettes: custom, palette: cName })
+    activeTab = "overview"
+    select(-1)
+  }
+  function deletePalette() {
+    var custom = JSON.parse(JSON.stringify(settings.palettes || {}))
+    delete custom[cName]
+    cError = ""
+    saveSettings({
+      palettes: custom,
+      palette: settings.palette === cName ? "hue" : settings.palette,
+      gpuPalette: settings.gpuPalette === cName ? "" : settings.gpuPalette
+    })
+    activeTab = "overview"
+    select(-1)
+  }
+
+  onOpenedChanged: {
+    if (!opened) { activeTab = "overview"; select(-1) }
+    else if (typeof sparkline !== "undefined") sparkline.requestPaint()
+  }
+  onActiveTabChanged: {
+    if (activeTab === "compose") {
+      if (service) loadPalette(service.palette, false)
+    } else {
+      select(-1)
+    }
+    if (activeTab === "overview" && typeof sparkline !== "undefined") sparkline.requestPaint()
+  }
+
+  Connections {
+    target: root.service
+    function onHistoryChanged() {
+      if (root.opened && root.activeTab === "overview" && typeof sparkline !== "undefined")
+        sparkline.requestPaint()
+    }
+  }
+
+  Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
+
+  WidgetButton {
+    id: button
+    anchors.fill: parent
+    bar: root.bar
+    foreground: root.ink
+    active: root.warn
+    text: (root.warn ? "󱑬" : "󰈐") + (!root.bar || root.bar.vertical || !root.service || root.service.hot === null
+      ? "" : " " + Commons.I18n.formatNumber(Math.round(root.service.hot)) + "°")
+    tooltipText: {
+      if (!root.service || root.service.cpu === null || root.service.gpu === null)
+        return strings.t("bar.tooltip.missing")
+      var intake = root.service.fans.length > 2 && root.service.fans[2].duty !== null ? root.service.fans[2].duty : 0
+      var base = strings.t("bar.tooltip")
+        .arg(Commons.I18n.formatNumber(Math.round(root.service.cpu)))
+        .arg(Commons.I18n.formatNumber(Math.round(root.service.gpu)))
+        .arg(Commons.I18n.formatNumber(intake))
+      return root.warn ? strings.t("bar.tooltip.warn").arg(base) : base
+    }
+    onPressed: function(mouseButton) {
+      if (mouseButton === Qt.MiddleButton) root.saveSettings({ lightsOff: !(root.service && root.service.lightsOff) })
+      else if (mouseButton !== Qt.RightButton) root.toggle()
+    }
+  }
+
+  KeyboardPanel {
+    id: panel
+    anchorItem: button
+    owner: root
+    bar: root.bar
+    open: root.opened
+    focusTarget: keyCatcher
+    contentWidth: panel.fittedContentWidth(Style.space(360))
+    contentHeight: panel.fittedContentHeight(column.implicitHeight, Style.space(760))
+
+    PanelKeyCatcher {
+      id: keyCatcher
+      anchors.fill: parent
+      onCloseRequested: root.close()
+      onTabRequested: function(direction) { root.switchPanel(direction) }
+
+      ScrollView {
+        id: scrollArea
+        anchors.fill: parent
+        clip: true
+        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+
+        Column {
+          id: column
+          width: scrollArea.availableWidth
+          spacing: Style.space(8)
+
+          PanelHero {
+            width: parent.width
+            title: "Thermal RGB"
+            meta: {
+              var s = root.service
+              if (!s || !s.engineRunning) return strings.t("hero.stopped")
+              function n(v) { return v === null || v === undefined ? "--" : Commons.I18n.formatNumber(Math.round(v)) }
+              return strings.t("hero.meta").arg(n(s.cpu)).arg(n(s.cpuLoad)).arg(n(s.gpu)).arg(n(s.gpuLoad))
+            }
+            foreground: root.popupText
+            fontFamily: Style.font.family
+            iconComponent: Component {
+              Text {
+                textFormat: Text.PlainText
+                text: "󰈐"
+                color: root.ink
+                font.family: Style.font.family
+                font.pixelSize: Style.font.display
+              }
+            }
+            trailingControl: Component {
+              ToggleSwitch {
+                visible: root.service !== null && root.service.engineRunning
+                checked: root.service !== null && !root.service.paused
+                foreground: root.popupText
+                onToggled: root.saveSettings({ enabled: !checked })
+              }
+            }
+          }
+
+          Text {
+            visible: root.service !== null && root.service.paused
+            width: parent.width
+            wrapMode: Text.WordWrap
+            textFormat: Text.PlainText
+            color: root.popupText
+            font.family: Style.font.family
+            font.pixelSize: Style.font.bodySmall
+            text: strings.t("hero.paused")
+          }
+
+          // Top navigation tabs: Overview / Compose / Setup
+          ButtonGroup {
+            width: parent.width
+            options: [
+              { value: "overview", label: strings.t("tab.overview") },
+              { value: "compose", label: strings.t("tab.compose") },
+              { value: "setup", label: strings.t("tab.setup") }
+            ]
+            value: root.activeTab
+            foreground: root.popupText
+            fontFamily: Style.font.family
+            onChanged: function(v) { root.activeTab = v }
+          }
+
+          // ================================================================
+          // TAB 1: OVERVIEW
+          // ================================================================
+          Column {
+            visible: root.activeTab === "overview"
+            width: parent.width
+            spacing: Style.space(8)
+
+            // Temps + ambient auto-dim badge
+            Item {
+              width: parent.width
+              height: tempsRow.implicitHeight
+              Row {
+                id: tempsRow
+                spacing: Style.space(12)
+                Text {
+                  textFormat: Text.PlainText
+                  color: root.popupText
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.subtitle
+                  text: strings.t("popup.cpu").arg(root.service && root.service.cpu !== null
+                    ? Commons.I18n.formatNumber(root.service.cpu, 1) : "--")
+                }
+                Text {
+                  textFormat: Text.PlainText
+                  color: Commons.Color.warning
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.subtitle
+                  text: strings.t("popup.gpu").arg(root.service && root.service.gpu !== null
+                    ? Commons.I18n.formatNumber(root.service.gpu, 1) : "--")
+                }
+              }
+              Rectangle {
+                visible: root.service !== null && root.service.ambientDim !== ""
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                width: dimLabel.implicitWidth + Style.space(10)
+                height: dimLabel.implicitHeight + Style.space(4)
+                radius: Style.cornerRadius
+                color: root.subtleFill
+                Text {
+                  id: dimLabel
+                  anchors.centerIn: parent
+                  textFormat: Text.PlainText
+                  color: root.popupText
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.caption
+                  text: root.service ? strings.t("popup.ambient." + root.service.ambientDim) : ""
+                }
+              }
+            }
+
+            // 60-second dual-line thermal sparkline (CPU + GPU)
+            Canvas {
+              id: sparkline
+              width: parent.width
+              height: Style.space(42)
+              onPaint: {
+                var ctx = getContext("2d")
+                ctx.clearRect(0, 0, width, height)
+                var hist = root.service ? root.service.history : []
+                // Subtle background + 60°C / 80°C guide lines
+                ctx.fillStyle = Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.06)
+                ctx.fillRect(0, 0, width, height)
+                ctx.strokeStyle = Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.14)
+                ctx.lineWidth = 1
+                var lo = 30, hi = 100
+                ;[60, 80].forEach(function(t) {
+                  var y = height - ((t - lo) / (hi - lo)) * height
+                  ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(width, y); ctx.stroke()
+                })
+                if (!hist || hist.length < 2) return
+                function drawLine(idx, col) {
+                  ctx.strokeStyle = col
+                  ctx.lineWidth = 1.6
+                  ctx.beginPath()
+                  var started = false
+                  for (var i = 0; i < hist.length; i++) {
+                    var v = hist[i][idx]
+                    if (v === null || v === undefined) { started = false; continue }
+                    var x = (i / Math.max(1, hist.length - 1)) * width
+                    var y = height - Math.max(0, Math.min(1, (v - lo) / (hi - lo))) * (height - 4) - 2
+                    if (!started) { ctx.moveTo(x, y); started = true } else ctx.lineTo(x, y)
+                  }
+                  ctx.stroke()
+                }
+                drawLine(0, root.popupText)
+                drawLine(1, Commons.Color.warning)
+              }
+            }
+
+            // Palette colour scale with Case (bar) and GPU (dot) markers
+            Item {
+              id: scale
+              width: parent.width
+              height: Style.space(10)
+              readonly property real casePos: Math.max(0, Math.min(1, root.service ? root.service.progress : 0))
+              readonly property real gpuPos: Math.max(0, Math.min(1, root.service ? root.service.gpuProgress : 0))
+
+              Row {
+                anchors.fill: parent
+                Repeater {
+                  model: 48
+                  Rectangle {
+                    required property int index
+                    width: scale.width / 48
+                    height: scale.height
+                    color: root.paletteAt((index + 0.5) / 48)
+                  }
+                }
+              }
+              Rectangle {
+                width: Style.space(2)
+                height: scale.height + Style.space(4)
+                y: -Style.space(2)
+                color: root.popupText
+                x: (LayoutMirroring.enabled ? 1 - scale.casePos : scale.casePos) * (scale.width - width)
+                Behavior on x { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
+              }
+              Rectangle {
+                visible: root.service !== null && (root.service.caseSource !== root.service.gpuSource || root.service.gpuPalette !== "")
+                width: Style.space(6)
+                height: Style.space(6)
+                radius: width / 2
+                y: scale.height - height / 2
+                color: root.service && root.service.gpuColor !== "" ? root.service.gpuColor : root.popupText
+                border.color: root.popupText
+                border.width: 1
+                x: (LayoutMirroring.enabled ? 1 - scale.gpuPos : scale.gpuPos) * (scale.width - width)
+                Behavior on x { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
+              }
+            }
+
+            // Case & GPU live swatches with active sources
+            Row {
+              spacing: Style.space(8)
+              Rectangle {
+                anchors.verticalCenter: parent.verticalCenter
+                width: Style.space(10)
+                height: Style.space(10)
+                color: root.service && !root.service.dark && root.service.caseColor !== "" ? root.service.caseColor : "transparent"
+                border.color: root.popupText
+                border.width: 1
+              }
+              Text {
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                color: root.popupText
+                font.family: Style.font.family
+                font.pixelSize: Style.font.bodySmall
+                text: strings.t("popup.case_source").arg(root.service ? root.service.caseSource : "fans")
+              }
+              Rectangle {
+                anchors.verticalCenter: parent.verticalCenter
+                width: Style.space(10)
+                height: Style.space(10)
+                radius: width / 2
+                color: root.service && !root.service.dark && root.service.gpuColor !== "" ? root.service.gpuColor : "transparent"
+                border.color: root.popupText
+                border.width: 1
+              }
+              Text {
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                color: root.popupText
+                font.family: Style.font.family
+                font.pixelSize: Style.font.bodySmall
+                text: strings.t("popup.gpu_source").arg(root.service ? root.service.gpuSource : "gpu-curve")
+              }
+            }
+
+            // Quick brightness slider + Lights On/Off toggle
+            Row {
+              width: parent.width
+              spacing: Style.space(8)
+              Text {
+                id: brightnessLabel
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                color: root.popupText
+                font.family: Style.font.family
+                font.pixelSize: Style.font.bodySmall
+                text: strings.t("popup.brightness").arg(Commons.I18n.formatNumber(Math.round(brightnessSlider.liveValue)))
+              }
+              PanelSlider {
+                id: brightnessSlider
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.max(Style.space(80), parent.width - brightnessLabel.implicitWidth - lightsBtn.implicitWidth - Style.space(16))
+                height: Style.space(24)
+                bar: root.bar
+                trackColor: root.sliderTrackColor
+                fillColor: root.popupText
+                knobColor: root.popupText
+                minimum: 0
+                maximum: 100
+                step: 5
+                integer: true
+                value: root.service ? root.service.brightness : 100
+                onReleased: function(v) { root.saveSettings({ brightness: Math.round(v) }) }
+              }
+              Button {
+                id: lightsBtn
+                anchors.verticalCenter: parent.verticalCenter
+                text: root.service && root.service.lightsOff ? strings.t("popup.lights_on") : strings.t("popup.lights_off")
+                bordered: true
+                foreground: root.popupText
+                onClicked: root.saveSettings({ lightsOff: !(root.service && root.service.lightsOff) })
+              }
+            }
+
+            // Palette picker chips
+            Flow {
+              width: parent.width
+              spacing: Style.space(6)
+              Repeater {
+                model: root.paletteNames
+                Rectangle {
+                  id: chip
+                  required property string modelData
+                  readonly property bool current: root.service && root.service.palette === modelData
+                  width: Style.space(104)
+                  height: chipLabel.implicitHeight + Style.space(14)
+                  radius: Style.cornerRadius
+                  color: "transparent"
+                  border.width: current ? 2 : 1
+                  border.color: current ? root.popupText : Qt.darker(root.popupText, 2)
+                  Row {
+                    x: Style.space(3)
+                    y: Style.space(3)
+                    Repeater {
+                      model: 18
+                      Rectangle {
+                        required property int index
+                        width: (Style.space(104) - Style.space(6)) / 18
+                        height: Style.space(6)
+                        color: root.sample(root.palettes[chip.modelData], index / 17)
+                      }
+                    }
+                  }
+                  Text {
+                    id: chipLabel
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    y: Style.space(10)
+                    textFormat: Text.PlainText
+                    color: root.popupText
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.caption
+                    text: chip.modelData
+                  }
+                  MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.saveSettings({ palette: chip.modelData })
+                  }
+                }
+              }
+            }
+
+            // Fans with horizontal duty bars
+            Column {
+              width: parent.width
+              spacing: Style.space(3)
+              Repeater {
+                model: root.service ? root.service.fans : []
+                Item {
+                  required property var modelData
+                  width: parent.width
+                  height: fanText.implicitHeight + Style.space(4)
+                  Rectangle {
+                    anchors.fill: parent
+                    radius: 2
+                    color: Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.05)
+                  }
+                  Rectangle {
+                    anchors.left: parent.left
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    radius: 2
+                    width: parent.width * Math.max(0, Math.min(1, (modelData.duty === null ? 0 : modelData.duty) / 100))
+                    color: root.subtleFill
+                    Behavior on width { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
+                  }
+                  Text {
+                    id: fanText
+                    anchors.left: parent.left
+                    anchors.leftMargin: Style.space(4)
+                    anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
+                    color: root.popupText
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.bodySmall
+                    text: strings.t("popup.fan")
+                      .arg(modelData.label)
+                      .arg(Commons.I18n.formatNumber(modelData.rpm === null ? 0 : modelData.rpm))
+                      .arg(Commons.I18n.formatNumber(modelData.duty === null ? 0 : modelData.duty))
+                  }
+                }
+              }
+            }
+
+            // Health warnings
+            Column {
+              visible: root.problems.length > 0
+              width: parent.width
+              spacing: Style.space(2)
+              Repeater {
+                model: root.problems
+                Text {
+                  required property var modelData
+                  width: parent.width
+                  wrapMode: Text.WordWrap
+                  textFormat: Text.PlainText
+                  color: button.activeColor
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.bodySmall
+                  text: modelData
+                }
+              }
+            }
+
+            Row {
+              spacing: Style.space(8)
+              Button {
+                text: strings.t("popup.curves")
+                foreground: root.popupText
+                onClicked: root.bar.run("xdg-open http://127.0.0.1:11987")
+              }
+              Button {
+                text: strings.t("popup.reset")
+                foreground: root.popupText
+                enabled: root.service && root.service.engineRunning
+                onClicked: if (root.service) root.service.resetLeds()
+              }
+            }
+          }
+
+          // ================================================================
+          // TAB 2: VISUAL PALETTE COMPOSER
+          // ================================================================
+          Column {
+            id: composer
+            visible: root.activeTab === "compose"
+            width: parent.width
+            spacing: Style.space(8)
+
+            TextField {
+              id: nameField
+              width: parent.width
+              text: root.cName
+              placeholderText: strings.t("composer.name")
+              foreground: root.popupText
+              font.family: Style.font.family
+              font.pixelSize: Style.font.body
+              onTextEdited: root.cName = text
+            }
+
+            // Blend space selector (OKLCH / HSV / RGB)
+            ButtonGroup {
+              width: parent.width
+              options: [
+                { value: "oklch", label: "OKLCH" },
+                { value: "hsv", label: "HSV" },
+                { value: "rgb", label: "RGB" }
+              ]
+              value: root.cSpace
+              foreground: root.popupText
+              fontFamily: Style.font.family
+              onChanged: function(v) { root.cSpace = v }
+            }
+
+            // Clickable gradient bar (click anywhere to add a stop)
+            Item {
+              id: gradBar
+              width: parent.width
+              height: Style.space(22)
+              Row {
+                anchors.fill: parent
+                Repeater {
+                  model: 64
+                  Rectangle {
+                    required property int index
+                    width: gradBar.width / 64
+                    height: parent.height
+                    color: root.sample({ space: root.cSpace, stops: root.cStops }, index / 63)
+                  }
+                }
+              }
+              MouseArea {
+                anchors.fill: parent
+                cursorShape: root.cStops.length < 8 ? Qt.CrossCursor : Qt.ArrowCursor
+                onClicked: function(mouse) {
+                  var frac = mouse.x / Math.max(1, gradBar.width)
+                  if (LayoutMirroring.enabled) frac = 1 - frac
+                  root.addStopAt(frac)
+                }
+              }
+            }
+
+            // Draggable stops track: click to select, drag middle stops, right-click to delete
+            Item {
+              id: stopsTrack
+              width: parent.width
+              height: Style.space(22)
+              Repeater {
+                model: root.cStops
+                Rectangle {
+                  id: stopHandle
+                  required property var modelData
+                  required property int index
+                  readonly property bool isMiddle: index > 0 && index < root.cStops.length - 1
+                  x: (LayoutMirroring.enabled ? 1 - modelData[0] : modelData[0]) * (stopsTrack.width - width)
+                  width: Style.space(18)
+                  height: Style.space(18)
+                  radius: Style.space(3)
+                  color: modelData[1]
+                  border.width: index === root.cSel ? 3 : 1
+                  border.color: index === root.cSel ? root.popupText : Qt.darker(root.popupText, 2)
+
+                  MouseArea {
+                    anchors.fill: parent
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                    cursorShape: stopHandle.isMiddle ? Qt.SizeHorCursor : Qt.PointingHandCursor
+                    property bool dragged: false
+                    onPressed: function(mouse) {
+                      dragged = false
+                      if (mouse.button === Qt.RightButton) {
+                        if (stopHandle.isMiddle) root.removeStopAt(stopHandle.index)
+                      } else {
+                        root.select(stopHandle.index)
+                      }
+                    }
+                    onPositionChanged: function(mouse) {
+                      if (!(mouse.buttons & Qt.LeftButton) || !stopHandle.isMiddle) return
+                      dragged = true
+                      var pt = mapToItem(stopsTrack, mouse.x, 0)
+                      var usable = Math.max(1, stopsTrack.width - stopHandle.width)
+                      var frac = Math.max(0, Math.min(1, (pt.x - stopHandle.width / 2) / usable))
+                      if (LayoutMirroring.enabled) frac = 1 - frac
+                      var lo = root.cStops[stopHandle.index - 1][0] + 0.01
+                      var hi = root.cStops[stopHandle.index + 1][0] - 0.01
+                      if (lo <= hi) {
+                        var clamped = Math.round(Math.max(lo, Math.min(hi, frac)) * 100) / 100
+                        if (clamped !== root.cStops[stopHandle.index][0])
+                          root.editStop(stopHandle.index, clamped, root.cStops[stopHandle.index][1])
+                      }
+                    }
+                  }
+                }
+              }
+            }
+
+            Item {                     // the range ends, in the previewed LED's units
+              width: parent.width
+              height: lowEnd.implicitHeight
+              Text {
+                id: lowEnd
+                anchors.left: parent.left
+                textFormat: Text.PlainText
+                color: Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.7)
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                text: root.posLabel(0)
+              }
+              Text {
+                anchors.right: parent.right
+                textFormat: Text.PlainText
+                color: Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.7)
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                text: root.posLabel(1)
+              }
+            }
+
+            Text {
+              width: parent.width
+              textFormat: Text.PlainText
+              color: Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.7)
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              text: strings.t("composer.hint")
+            }
+
+            // Selected stop HSV editor + hex + fan-matched swatches
+            Column {
+              visible: root.cSel >= 0 && root.cSel < root.cStops.length
+              width: parent.width
+              spacing: Style.space(6)
+              readonly property var stop: visible ? root.cStops[root.cSel] : [0, "#000000"]
+
+              Row {
+                width: parent.width
+                spacing: Style.space(8)
+                Text {
+                  anchors.verticalCenter: parent.verticalCenter
+                  textFormat: Text.PlainText
+                  color: root.popupText
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.bodySmall
+                  text: strings.t("composer.stop")
+                    .arg(Commons.I18n.formatNumber(root.cSel + 1))
+                    .arg(root.posLabel(parent.parent.stop[0]))
+                }
+                ButtonGroup {
+                  options: [
+                    { value: "case", label: strings.t("popup.case") },
+                    { value: "gpu", label: strings.t("popup.gpu_led") },
+                    { value: "both", label: strings.t("popup.both") }
+                  ]
+                  value: root.cLed
+                  foreground: root.popupText
+                  fontFamily: Style.font.family
+                  onChanged: function(v) { if (root.service) root.service.preview(root.cLed, ""); root.cLed = v; root.pushPreview() }
+                }
+              }
+
+              // H / S / V sliders
+              Row {
+                spacing: Style.space(8)
+                Text {
+                  width: Style.space(22)
+                  anchors.verticalCenter: parent.verticalCenter
+                  textFormat: Text.PlainText
+                  color: root.popupText
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.bodySmall
+                  text: strings.t("composer.hue")
+                }
+                PanelSlider {
+                  width: composer.width - Style.space(30)
+                  height: Style.space(24)
+                  bar: root.bar
+                  trackColor: root.sliderTrackColor
+                  fillColor: root.popupText
+                  knobColor: root.popupText
+                  minimum: 0
+                  maximum: 360
+                  step: 1
+                  integer: true
+                  value: Math.round(root.cHsv[0] * 360)
+                  onMoved: function(v) { root.setHsv(v / 360, root.cHsv[1], root.cHsv[2]) }
+                }
+              }
+              Row {
+                spacing: Style.space(8)
+                Text {
+                  width: Style.space(22)
+                  anchors.verticalCenter: parent.verticalCenter
+                  textFormat: Text.PlainText
+                  color: root.popupText
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.bodySmall
+                  text: strings.t("composer.sat")
+                }
+                PanelSlider {
+                  width: composer.width - Style.space(30)
+                  height: Style.space(24)
+                  bar: root.bar
+                  trackColor: root.sliderTrackColor
+                  fillColor: root.popupText
+                  knobColor: root.popupText
+                  minimum: 0
+                  maximum: 100
+                  step: 1
+                  integer: true
+                  value: Math.round(root.cHsv[1] * 100)
+                  onMoved: function(v) { root.setHsv(root.cHsv[0], v / 100, root.cHsv[2]) }
+                }
+              }
+              Row {
+                spacing: Style.space(8)
+                Text {
+                  width: Style.space(22)
+                  anchors.verticalCenter: parent.verticalCenter
+                  textFormat: Text.PlainText
+                  color: root.popupText
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.bodySmall
+                  text: strings.t("composer.val")
+                }
+                PanelSlider {
+                  width: composer.width - Style.space(30)
+                  height: Style.space(24)
+                  bar: root.bar
+                  trackColor: root.sliderTrackColor
+                  fillColor: root.popupText
+                  knobColor: root.popupText
+                  minimum: 0
+                  maximum: 100
+                  step: 1
+                  integer: true
+                  value: Math.round(root.cHsv[2] * 100)
+                  onMoved: function(v) { root.setHsv(root.cHsv[0], root.cHsv[1], v / 100) }
+                }
+              }
+
+              Row {
+                spacing: Style.space(6)
+                TextField {
+                  id: hexField
+                  width: Style.space(96)
+                  text: parent.parent.stop[1]
+                  foreground: root.popupText
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.body
+                  onTextEdited: {
+                    if (/^#[0-9a-fA-F]{6}$/.test(text)) {
+                      root.cError = ""
+                      root.editStop(root.cSel, root.cStops[root.cSel][0], text.toLowerCase(), true)
+                    }
+                  }
+                  onEditingFinished: {
+                    if (!/^#[0-9a-fA-F]{6}$/.test(text)) {
+                      root.cError = strings.t("composer.bad_hex")
+                      root.syncHexField()
+                    }
+                  }
+                }
+                Repeater {           // known to match on both fan models
+                  model: root.matchedColors
+                  Rectangle {
+                    required property string modelData
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Style.space(20)
+                    height: Style.space(20)
+                    radius: Style.space(2)
+                    color: modelData
+                    border.width: 1
+                    border.color: Qt.darker(root.popupText, 2)
+                    MouseArea {
+                      anchors.fill: parent
+                      cursorShape: Qt.PointingHandCursor
+                      onClicked: root.editStop(root.cSel, root.cStops[root.cSel][0], parent.modelData)
+                    }
+                  }
+                }
+              }
+            }
+
+            Flow {                     // the previewed LED's source range, shared by both LEDs on that source
+              visible: root.cRange !== null
+              width: parent.width
+              spacing: Style.space(12)
+              NumberField {
+                label: strings.t("composer.low")
+                from: 0
+                to: root.cRange ? Math.round(root.cRange[1]) - 1 : 100
+                value: root.cRange ? Math.round(root.cRange[0]) : 0
+                foreground: root.popupText
+                onModified: function(v) { root.saveRange(v, root.cRange[1]) }
+              }
+              NumberField {
+                label: strings.t("composer.high")
+                from: root.cRange ? Math.round(root.cRange[0]) + 1 : 1
+                to: root.cUnit === "temp" ? 125 : 100
+                value: root.cRange ? Math.round(root.cRange[1]) : 100
+                foreground: root.popupText
+                onModified: function(v) { root.saveRange(root.cRange[0], v) }
+              }
+            }
+            Text {
+              visible: root.cRange === null
+              width: parent.width
+              wrapMode: Text.WordWrap
+              textFormat: Text.PlainText
+              color: Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.7)
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              text: root.cUnit === "duty"
+                ? strings.t("composer.note.duty").arg(Commons.I18n.formatNumber(Math.round(root.cSpan[0])))
+                : strings.t("composer.note.range")
+            }
+
+            Flow {
+              width: parent.width
+              spacing: Style.space(6)
+              Button {
+                text: strings.t("composer.sweep")
+                enabled: root.service && root.service.engineRunning && root.cStops.length >= 2
+                bordered: true
+                foreground: root.popupText
+                onClicked: if (root.service) root.service.sweep(root.cLed, root.cStops, root.cSpace)
+              }
+              Button {
+                text: strings.t("composer.duplicate")
+                bordered: true
+                foreground: root.popupText
+                onClicked: if (root.service) root.loadPalette(root.service.palette, true)
+              }
+              Button {
+                text: strings.t("composer.save")
+                bordered: true
+                foreground: root.popupText
+                onClicked: root.savePalette()
+              }
+              Button {
+                text: strings.t("composer.delete")
+                visible: root.settings.palettes !== undefined && root.settings.palettes !== null
+                  && root.settings.palettes[root.cName] !== undefined
+                bordered: true
+                foreground: root.popupText
+                onClicked: root.deletePalette()
+              }
+            }
+            Text {
+              visible: root.cError !== ""
+              width: parent.width
+              wrapMode: Text.WordWrap
+              textFormat: Text.PlainText
+              color: button.activeColor
+              font.family: Style.font.family
+              font.pixelSize: Style.font.bodySmall
+              text: root.cError
+            }
+          }
+
+          // ================================================================
+          // TAB 3: SETUP (Sources, GPU Palette, Effects, Ambient Dim)
+          // ================================================================
+          Column {
+            visible: root.activeTab === "setup"
+            width: parent.width
+            spacing: Style.space(8)
+
+            Text {
+              textFormat: Text.PlainText
+              color: root.popupText
+              font.family: Style.font.family
+              font.pixelSize: Style.font.bodySmall
+              font.bold: true
+              text: strings.t("setup.case_source")
+            }
+            Flow {
+              width: parent.width
+              spacing: Style.space(4)
+              Repeater {
+                model: root.sourceList
+                Button {
+                  required property string modelData
+                  text: modelData
+                  bordered: true
+                  foreground: root.popupText
+                  selected: root.service && root.service.caseSource === modelData
+                  onClicked: root.saveSettings({ caseSource: modelData })
+                }
+              }
+            }
+
+            Text {
+              textFormat: Text.PlainText
+              color: root.popupText
+              font.family: Style.font.family
+              font.pixelSize: Style.font.bodySmall
+              font.bold: true
+              text: strings.t("setup.gpu_source")
+            }
+            Flow {
+              width: parent.width
+              spacing: Style.space(4)
+              Repeater {
+                model: root.sourceList
+                Button {
+                  required property string modelData
+                  text: modelData
+                  bordered: true
+                  foreground: root.popupText
+                  selected: root.service && root.service.gpuSource === modelData
+                  onClicked: root.saveSettings({ gpuSource: modelData })
+                }
+              }
+            }
+
+            Text {
+              textFormat: Text.PlainText
+              color: root.popupText
+              font.family: Style.font.family
+              font.pixelSize: Style.font.bodySmall
+              font.bold: true
+              text: strings.t("setup.gpu_palette")
+            }
+            Flow {
+              width: parent.width
+              spacing: Style.space(4)
+              Button {
+                text: strings.t("setup.same_as_case")
+                bordered: true
+                foreground: root.popupText
+                selected: !root.service || root.service.gpuPalette === ""
+                onClicked: root.saveSettings({ gpuPalette: "" })
+              }
+              Repeater {
+                model: root.paletteNames
+                Button {
+                  required property string modelData
+                  text: modelData
+                  bordered: true
+                  foreground: root.popupText
+                  selected: root.service && root.service.gpuPalette === modelData
+                  onClicked: root.saveSettings({ gpuPalette: modelData })
+                }
+              }
+            }
+
+            Text {
+              textFormat: Text.PlainText
+              color: root.popupText
+              font.family: Style.font.family
+              font.pixelSize: Style.font.bodySmall
+              font.bold: true
+              text: strings.t("setup.effect")
+            }
+            ButtonGroup {
+              width: parent.width
+              options: [
+                { value: "solid", label: strings.t("setup.effect.solid") },
+                { value: "breathe", label: strings.t("setup.effect.breathe") },
+                { value: "wave", label: strings.t("setup.effect.wave") },
+                { value: "dual", label: strings.t("setup.effect.dual") }
+              ]
+              value: root.service ? root.service.effect : "solid"
+              foreground: root.popupText
+              fontFamily: Style.font.family
+              onChanged: function(v) { root.saveSettings({ effect: v }) }
+            }
+
+            Text {
+              textFormat: Text.PlainText
+              color: root.popupText
+              font.family: Style.font.family
+              font.pixelSize: Style.font.bodySmall
+              font.bold: true
+              text: strings.t("setup.headers")
+            }
+            Repeater {
+              model: root.headerList
+              Item {
+                required property string modelData
+                width: parent.width
+                height: routeGroup.implicitHeight
+                Text {
+                  anchors.left: parent.left
+                  anchors.verticalCenter: parent.verticalCenter
+                  textFormat: Text.PlainText
+                  color: root.popupText
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.bodySmall
+                  text: parent.modelData
+                }
+                ButtonGroup {
+                  id: routeGroup
+                  anchors.right: parent.right
+                  options: [
+                    { value: "case", label: strings.t("popup.case") },
+                    { value: "gpu", label: strings.t("popup.gpu_led") },
+                    { value: "off", label: strings.t("setup.route.off") }
+                  ]
+                  value: root.service && root.service.headers[parent.modelData] ? root.service.headers[parent.modelData] : "case"
+                  foreground: root.popupText
+                  fontFamily: Style.font.family
+                  onChanged: function(v) { root.saveHeader(parent.modelData, v) }
+                }
+              }
+            }
+
+            Item {
+              width: parent.width
+              height: Math.max(nightLabel.implicitHeight, nightSwitch.implicitHeight)
+              Text {
+                id: nightLabel
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                color: root.popupText
+                font.family: Style.font.family
+                font.pixelSize: Style.font.bodySmall
+                text: strings.t("setup.night_dim").arg(Commons.I18n.formatNumber(root.settings.nightBrightness !== undefined ? root.settings.nightBrightness : 25))
+              }
+              ToggleSwitch {
+                id: nightSwitch
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                checked: Boolean(root.settings.nightDim)
+                onToggled: root.saveSettings({ nightDim: !checked })
+              }
+            }
+            PanelSlider {
+              visible: Boolean(root.settings.nightDim)
+              width: parent.width
+              height: Style.space(24)
+              bar: root.bar
+              trackColor: root.sliderTrackColor
+              fillColor: root.popupText
+              knobColor: root.popupText
+              minimum: 5
+              maximum: 100
+              step: 5
+              integer: true
+              value: root.settings.nightBrightness !== undefined ? root.settings.nightBrightness : 25
+              onReleased: function(v) { root.saveSettings({ nightBrightness: Math.round(v) }) }
+            }
+
+            Item {
+              width: parent.width
+              height: Math.max(mediaLabel.implicitHeight, mediaSwitch.implicitHeight)
+              Text {
+                id: mediaLabel
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                color: root.popupText
+                font.family: Style.font.family
+                font.pixelSize: Style.font.bodySmall
+                text: strings.t("setup.media_dim")
+              }
+              ToggleSwitch {
+                id: mediaSwitch
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                checked: Boolean(root.settings.mediaDim)
+                onToggled: root.saveSettings({ mediaDim: !checked })
+              }
+            }
+
+            Text {
+              visible: root.service !== null && root.service.boardInfo !== ""
+              width: parent.width
+              horizontalAlignment: Text.AlignHCenter
+              textFormat: Text.PlainText
+              color: Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.55)
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              text: root.service ? root.service.boardInfo : ""
+            }
+          }
+        }
+      }
+    }
+  }
+}

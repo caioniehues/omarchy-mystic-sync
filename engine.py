@@ -19,6 +19,7 @@ import math
 import os
 import re
 import select
+import signal
 import socket
 import subprocess
 import sys
@@ -29,7 +30,8 @@ SYS = "/sys"
 DEV = "/dev"
 PROC = "/proc"
 COOLERCONTROL_CONFIG = "/etc/coolercontrol/config.toml"
-TAU = 1.0     # seconds for the colour to cover 63 % of a change
+TAU_RISE = 0.07  # seconds for the colour to cover 63 % of a rise: heat shows at once (mystic-sync's 0.5 a tick at 20 Hz)
+TAU_FALL = 1.0   # ... and of a fall: cooling drifts (mystic-sync's 0.05 a tick)
 FPS = 30      # frame rate while the colour or effect is moving
 SENSE = 0.25  # sensor read interval, seconds
 GAMMA = 2.2   # perceptual brightness curve for Mystic Light LEDs
@@ -46,10 +48,16 @@ NITRO_CARD = ("0x1da2", "0xd475")  # PCI subsystem of the RX 7800 XT Nitro+: don
 # Temporary, for the cold-boot test: while this file exists the engine skips its once-per-boot USB reset.
 COLD_BOOT_TEST = os.path.expanduser("~/.cache/thermal-rgb-skip-boot-reset")
 
-SOURCES = ("fans", "gpu-curve", "cpu-temp", "gpu-temp", "cpu-load", "gpu-load")
+SOURCES = ("fans", "gpu-curve", "cpu-temp", "gpu-temp", "cpu-load", "gpu-load", "hottest", "busiest", "off")
 EFFECTS = ("solid", "breathe", "wave", "dual")
 SPACES = ("oklch", "hsv", "rgb")
 RANGES = {"cpu-temp": (40, 90), "gpu-temp": (40, 100), "cpu-load": (0, 100), "gpu-load": (0, 100)}
+# Slots of each header in the per-LED frame: OpenRGB 1.1's MSIMotherboard185Controller lays it out as on-board LEDs,
+# JPIPEs, JRGBs, then 40 per JRAINBOW; the MS-7E26 has none, none and 2. JRAINBOW1 at 2-41 was checked by eye
+# (NOTES.md); JRAINBOW2 is dead and nothing is on JRGB1/2 here.
+HEADERS = {"JRGB1": (0, 1), "JRGB2": (1, 1), "JRAINBOW1": (2, 40), "JRAINBOW2": (42, 40)}
+ROUTES = ("case", "gpu", "off")
+RESTING_EFFECT = 0x1A  # MSI_MODE_RAINBOW_WAVE (OpenRGB MSIMotherboardCommon.h): the board's own animation while paused
 MEDIA_CLASSES = ("mpv", "vlc", "celluloid", "totem", "firefox", "chromium", "google-chrome",
                  "brave-browser", "zen", "librewolf", "freetube", "kodi", "jellyfinmediaplayer")
 
@@ -68,6 +76,7 @@ DEFAULT_THEME_STOPS = [(0.0, (51, 204, 255)), (0.6, (196, 163, 90)), (1.0, (255,
 BUILTIN_NAMES = ("hue", "omarchy", *PALETTES.keys())
 
 DEFAULT_CONFIG = {
+    "enabled": True,
     "caseSource": "fans",
     "gpuSource": "gpu-curve",
     "palette": "hue",
@@ -79,6 +88,8 @@ DEFAULT_CONFIG = {
     "nightBrightness": 25,
     "mediaDim": False,
     "palettes": {},
+    "ranges": {k: list(v) for k, v in RANGES.items()},
+    "headers": dict.fromkeys(HEADERS, "case"),
 }
 MAX_PALETTES = 12     # keeps the status line under Service.qml's 8 KB limit
 PREVIEW_TTL = 3.0     # Service.qml refreshes a preview every second; a stale one is dropped
@@ -143,15 +154,28 @@ def cpu_load(prev, cur):
     return 100 * (1 - (cur[0] - prev[0]) / (cur[1] - prev[1]))
 
 
-def source_level(source, s, floor, gpu_curve):
-    """0..1 for a source from a sensors() reading (with "cpu_load" added), or None when unreadable."""
+def source_level(source, s, floor, gpu_curve, ranges=RANGES):
+    """0..1 for a source from a sensors() reading (with "cpu_load" added), or None when unreadable or off."""
     if source == "fans":
         return None if s["intake_pwm"] is None else level(s["intake_pwm"] * 100 / 255, floor)
     if source == "gpu-curve":
         return None if s["gpu"] is None else level(interp(gpu_curve, s["gpu"]), floor)
+    if source == "off":
+        return None
+    if source in ("hottest", "busiest"):  # whichever of CPU and GPU is further into its range
+        pool = ("cpu-temp", "gpu-temp") if source == "hottest" else ("cpu-load", "gpu-load")
+        levels = [v for p in pool if (v := source_level(p, s, floor, gpu_curve, ranges)) is not None]
+        return max(levels, default=None)
     v = s[{"cpu-temp": "cpu", "gpu-temp": "gpu", "cpu-load": "cpu_load", "gpu-load": "gpu_load"}[source]]
-    lo, hi = RANGES[source]
+    lo, hi = ranges[source]
     return None if v is None else min(1.0, max(0.0, (v - lo) / (hi - lo)))
+
+
+def smooth(x, target, dt):
+    """One easing step toward target, fast while it rises and slow while it falls; the first sample is taken as is."""
+    if x is None:
+        return target
+    return x + (target - x) * (1 - math.exp(-dt / (TAU_RISE if target > x else TAU_FALL)))
 
 
 def load_curves(path=COOLERCONTROL_CONFIG):
@@ -282,6 +306,11 @@ def paint(x, cfg, palette_name=None, theme_stops=None):
     return colour(x) if stops is None else palette_colour(stops, x, PALETTE_SPACES.get(name, "rgb"))
 
 
+def led_colour(source, x, cfg, palette, theme_stops):
+    """The palette colour at level x, or black for a LED whose source is off."""
+    return (0, 0, 0) if source == "off" else paint(x, cfg, palette, theme_stops)
+
+
 def _parse_stops(st):
     if not (isinstance(st, list) and 2 <= len(st) <= 8):
         return None
@@ -295,7 +324,8 @@ def _parse_stops(st):
 
 def parse_config(msg):
     """(config, errors) from the widget's settings; anything invalid falls back to DEFAULT_CONFIG."""
-    cfg, errors = dict(DEFAULT_CONFIG, palettes={}), []
+    cfg, errors = dict(DEFAULT_CONFIG, palettes={}, ranges=dict(DEFAULT_CONFIG["ranges"]),
+                       headers=dict(DEFAULT_CONFIG["headers"])), []
     pals = msg.get("palettes", {})
     if not isinstance(pals, dict):
         errors.append("palettes must be a map")
@@ -339,12 +369,32 @@ def parse_config(msg):
                 cfg[key] = b
             else:
                 errors.append(f"{key} must be 0-100")
-    for key in ("lightsOff", "nightDim", "mediaDim"):
+    for key in ("enabled", "lightsOff", "nightDim", "mediaDim"):
         if key in msg:
             if isinstance(msg[key], bool):
                 cfg[key] = msg[key]
             else:
                 errors.append(f"{key} must be a boolean")
+    ranges = msg.get("ranges", {})
+    if not isinstance(ranges, dict):
+        errors.append("ranges must be a map")
+        ranges = {}
+    for src, rng in ranges.items():
+        top = 100 if src.endswith("load") else 125
+        if (src in RANGES and isinstance(rng, list) and len(rng) == 2
+                and all(type(v) in (int, float) for v in rng) and 0 <= rng[0] < rng[1] <= top):
+            cfg["ranges"][src] = rng
+        else:
+            errors.append(f"ranges.{src[:16]} ignored")
+    headers = msg.get("headers", {})
+    if not isinstance(headers, dict):
+        errors.append("headers must be a map")
+        headers = {}
+    for name, route in headers.items():
+        if name in HEADERS and route in ROUTES:
+            cfg["headers"][name] = route
+        else:
+            errors.append(f"headers.{name[:16]} ignored")
     return cfg, errors
 
 
@@ -409,6 +459,16 @@ def render_case_slots(effect, case_rgb, gpu_rgb, x, t, brightness, dark, preview
         c_gpu = gamma_scale(gpu_rgb, brightness)
         return [c_case] * 8 + [c_gpu] * 232
     return [gamma_scale(case_rgb, brightness)] * 240
+
+
+def route_headers(case_slots, gpu_slots, headers):
+    """The frame with each header's slots from the case or GPU frame, or black; other slots keep the case frame."""
+    out = list(case_slots)
+    for name, route in headers.items():
+        start, n = HEADERS[name]
+        if route != "case":
+            out[start:start + n] = gpu_slots[start:start + n] if route == "gpu" else [(0, 0, 0)] * n
+    return out
 
 
 def _hypr_query(cmd, runtime=None):
@@ -554,6 +614,27 @@ def enable_packet():
     return bytes(p)
 
 
+def resting_packet():
+    """Report 0x52 that leaves every zone on the board's own Rainbow wave in rainbow colours, as OpenRGB's SetMode
+    does zone by zone. Byte 184 (save to flash) stays 0."""
+    p = bytearray(enable_packet())
+    for o in (1, 11, 21, 31, 42, 64, 74, *range(84, 184, 10)):
+        p[o] = RESTING_EFFECT
+        p[o + 8] &= 0x7F                                  # colour flag bit 7 off: rainbow, not the zone's colour
+    p[53] = RESTING_EFFECT                                # JCORSAIR, whose flags sit elsewhere
+    return bytes(p)
+
+
+def board_info(uevent, ap, ld):
+    """'MS-7E26 · AP/LD 0.3 / 1.5': the board id that common-PID boards put in their serial (OpenRGB reads it there)
+    and the APROM/LDROM version bytes of the replies to 01 B0 and 01 B6."""
+    serial = re.search(r"^HID_UNIQ=(\w{4})", uevent, re.MULTILINE)
+    parts = [f"MS-{serial.group(1)}"] if serial else []
+    if ap and ld:
+        parts.append(f"AP/LD {ap[2] >> 4}.{ap[2] & 15} / {ld[2] >> 4}.{ld[2] & 15}")
+    return " · ".join(parts)
+
+
 def frame_slots(slots):
     """Report 0x53 from 240 per-LED (r, g, b) tuples."""
     buf = bytearray((0x53, 0x25, 0x06, 0x00, 0x00))
@@ -590,6 +671,7 @@ class MysticLight:
     def __init__(self):
         self.fd, self.last, self.sent_at, self.retry_at, self.state, self.reset_error = (
             None, None, 0.0, 0.0, "missing", "")
+        self.info = ""
 
     def find(self):
         for d in sorted(glob.glob(f"{SYS}/class/hidraw/hidraw*")):
@@ -606,6 +688,7 @@ class MysticLight:
             return
         try:
             self.fd = os.open(f"{DEV}/{os.path.basename(d)}", os.O_RDWR)
+            self.info = board_info(read(f"{d}/device/uevent") or "", self._query(0xB0), self._query(0xB6))
             self._send(enable_packet())
             time.sleep(self.SETTLE)
             self.state = "ok"
@@ -626,6 +709,26 @@ class MysticLight:
 
     def _send(self, data):
         fcntl.ioctl(self.fd, HIDIOCSFEATURE(len(data)), bytearray(data))
+
+    def _query(self, cmd):
+        """Output report 0x01 and the board's 64-byte reply, as OpenRGB's ReadFwVersion; None without a reply."""
+        os.write(self.fd, bytes((0x01, cmd)) + b"\xcc" * 62)
+        return os.read(self.fd, 64) if select.select([self.fd], [], [], 0.5)[0] else None
+
+    def rest(self):
+        """Leave the board on its own Rainbow wave (paused or stopping); the next frame re-enables per-LED mode.
+
+        Sent twice, as MSI's app does and as it was checked on the MS-7E26."""
+        if self.fd is None:
+            return
+        try:
+            for _ in range(2):
+                self._send(resting_packet())
+                time.sleep(0.05)
+        except OSError:
+            self.state = "error"
+        self.close()
+        self.retry_at = 0.0
 
     def show_slots(self, slots):
         if self.fd is None:
@@ -705,8 +808,10 @@ class NitroGlow:
     """Sapphire Nitro Glow V3 GPU LED (i2c 0x28): mode register, hardware brightness, and R/G/B."""
     ADDR = 0x28
     REG_MODE = 0x10
+    REG_RAINBOW_SPEED = 0x15
     REG_RGB = (0x1A, 0x1B, 0x1C)
     REG_BRIGHTNESS = 0x3E
+    MODE_RAINBOW = 0x00
     MODE_CUSTOM = 0x06
     # A full power loss resets these: strip length to 6 LEDs (a third of the bar), brightness to 0.
     SETTINGS = {0x27: 36, 0x3E: 100}
@@ -764,6 +869,19 @@ class NitroGlow:
             self._write(reg, self.SETTINGS[reg])
         return wrote
 
+    def rest(self):
+        """Leave the GPU LED on the chip's own rainbow; the next show() re-opens it in custom mode. The speed gets
+        TRIXX's default first, since a power loss probably resets it too (docs/nitro-glow.md)."""
+        if self.fd is None:
+            return
+        try:
+            self._write(self.REG_RAINBOW_SPEED, 100)
+            self._write(self.REG_MODE, self.MODE_RAINBOW)
+        except OSError:
+            self.state = "error"
+        self.close()
+        self.retry_at = 0.0
+
     def show(self, rgb, brightness=100):
         if self.fd is None:
             if time.monotonic() < self.retry_at:
@@ -809,7 +927,17 @@ def refresh_curves(config_mtime, floor, gpu_curve, curves_ok, path=COOLERCONTROL
 
 
 def main():
-    board, gpu_led, dpms = MysticLight(), NitroGlow(), HyprDpms()
+    board, gpu_led = MysticLight(), NitroGlow()
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    try:
+        run(board, gpu_led)
+    finally:  # stdin closed, SIGTERM or a crash: hand both LEDs their own animation instead of a frozen frame
+        board.rest()
+        gpu_led.rest()
+
+
+def run(board, gpu_led):
+    dpms = HyprDpms()
     board.boot_reset(os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "thermal-rgb-board-reset"))
     config_mtime, floor, gpu_curve, curves_ok = refresh_curves(object(), DEFAULT_FLOOR, DEFAULT_GPU_CURVE, False)
     cfg, config_errors = parse_config({})
@@ -838,8 +966,9 @@ def main():
         if now >= sense_at:
             s, sense_at = sensors(), now + SENSE
             s["cpu_load"], prev_stat = cpu_load(prev_stat, s["cpu_stat"]), s["cpu_stat"]
-            target = v if (v := source_level(cfg["caseSource"], s, floor, gpu_curve)) is not None else target
-            gpu_target = v if (v := source_level(cfg["gpuSource"], s, floor, gpu_curve)) is not None else gpu_target
+            target = v if (v := source_level(cfg["caseSource"], s, floor, gpu_curve, cfg["ranges"])) is not None else target
+            gpu_target = (v if (v := source_level(cfg["gpuSource"], s, floor, gpu_curve, cfg["ranges"])) is not None
+                          else gpu_target)
             dpms.ensure_connected(now)
 
         ambient_dim = ""
@@ -851,14 +980,13 @@ def main():
             ambient_dim = "night"
             eff_brightness = min(eff_brightness, cfg["nightBrightness"])
 
+        paused = not cfg["enabled"]
         dark = dpms.dark or cfg["lightsOff"] or eff_brightness <= 0
-        ease = 1 - math.exp(-dt / TAU)
-        x = target if x is None else x + (target - x) * ease
-        gx = gpu_target if gx is None else gx + (gpu_target - gx) * ease
+        x, gx = smooth(x, target, dt), smooth(gx, gpu_target, dt)
         case_pal = cfg["palette"]
         gpu_pal = cfg["gpuPalette"] or case_pal
-        rgb = paint(x, cfg, case_pal, theme_stops)
-        gpu_rgb = paint(gx, cfg, gpu_pal, theme_stops)
+        rgb = led_colour(cfg["caseSource"], x, cfg, case_pal, theme_stops)
+        gpu_rgb = led_colour(cfg["gpuSource"], gx, cfg, gpu_pal, theme_stops)
 
         active_preview = preview
         if sweep is not None:
@@ -875,8 +1003,16 @@ def main():
 
         _, glow_rgb = outputs(rgb, gpu_rgb, eff_brightness, dark, active_preview)
         slots = render_case_slots(cfg["effect"], rgb, gpu_rgb, x, now, eff_brightness, dark, active_preview)
-        board.show_slots(slots)
-        gpu_led.show(glow_rgb, eff_brightness)
+        gpu_slots = None
+        if "gpu" in cfg["headers"].values():  # the same effect with the LEDs' roles swapped
+            gpu_preview = ("case", active_preview[1]) if active_preview and active_preview[0] != "case" else None
+            gpu_slots = render_case_slots(cfg["effect"], gpu_rgb, rgb, gx, now, eff_brightness, dark, gpu_preview)
+        if paused:  # no-ops once resting; the next frame after un-pausing re-enables per-LED mode
+            board.rest()
+            gpu_led.rest()
+        else:
+            board.show_slots(route_headers(slots, gpu_slots, cfg["headers"]))
+            gpu_led.show(glow_rgb, eff_brightness)
 
         if now >= status_at:
             status_at = now + 1
@@ -884,14 +1020,16 @@ def main():
                             round(s["gpu"], 1) if s["gpu"] is not None else None])
             temps = [t for t in (s["cpu"], s["gpu"]) if t is not None]
             status = {"cpu": s["cpu"], "gpu": s["gpu"], "hot": max(temps) if temps else None,
+                      "cpu_load": None if s["cpu_load"] is None else round(s["cpu_load"]), "gpu_load": s["gpu_load"],
                       "fans": s["fans"], "case": hexcolour(rgb), "gpu_led": hexcolour(gpu_rgb),
-                      "x": round(x, 3), "gpu_x": round(gx, 3),
+                      "x": round(x, 3), "gpu_x": round(gx, 3), "enabled": cfg["enabled"],
                       "dark": dark, "screens_off": dpms.dark, "lights_off": cfg["lightsOff"],
                       "brightness": cfg["brightness"], "ambient_dim": ambient_dim,
                       "case_source": cfg["caseSource"], "gpu_source": cfg["gpuSource"],
+                      "ranges": cfg["ranges"], "floor": floor, "headers": cfg["headers"],
                       "palette": case_pal, "gpu_palette": cfg["gpuPalette"],
                       "effect": cfg["effect"], "palettes": palettes_status,
-                      "history": list(history),
+                      "history": list(history), "board_info": board.info,
                       "config_errors": config_errors, "reset_error": board.reset_error,
                       "health": {"fans": "ok" if s["fans"] else "missing",
                                  "coolercontrol": "ok" if cc_ok else "down",
@@ -903,10 +1041,10 @@ def main():
             except BrokenPipeError:
                 return
 
-        animating = not dark and (cfg["effect"] in ("breathe", "wave") or sweep is not None)
-        moving = animating or (not dark and (
-            rgb != paint(target, cfg, case_pal, theme_stops)
-            or gpu_rgb != paint(gpu_target, cfg, gpu_pal, theme_stops)))
+        animating = not dark and not paused and (cfg["effect"] in ("breathe", "wave") or sweep is not None)
+        moving = animating or (not dark and not paused and (
+            rgb != led_colour(cfg["caseSource"], target, cfg, case_pal, theme_stops)
+            or gpu_rgb != led_colour(cfg["gpuSource"], gpu_target, cfg, gpu_pal, theme_stops)))
         timeout = 1 / FPS if moving else max(0.0, min(sense_at, status_at) - time.monotonic())
         watch = [0] + ([fd] if (fd := dpms.fileno()) is not None else [])
         ready = select.select(watch, [], [], timeout)[0]
