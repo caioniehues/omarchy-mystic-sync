@@ -54,7 +54,7 @@ SPACES = ("oklch", "hsv", "rgb")
 RANGES = {"cpu-temp": (40, 90), "gpu-temp": (40, 100), "cpu-load": (0, 100), "gpu-load": (0, 100)}
 # Slots of each header in the per-LED frame: OpenRGB 1.1's MSIMotherboard185Controller lays it out as on-board LEDs,
 # JPIPEs, JRGBs, then 40 per JRAINBOW; the MS-7E26 has none, none and 2. JRAINBOW1 at 2-41 was checked by eye
-# (NOTES.md); JRAINBOW2 is dead and nothing is on JRGB1/2 here.
+# (NOTES.md); with slots 0-1 and 42+ white the fans stayed dark, so nothing visible hangs off the other three here.
 HEADERS = {"JRGB1": (0, 1), "JRGB2": (1, 1), "JRAINBOW1": (2, 40), "JRAINBOW2": (42, 40)}
 ROUTES = ("case", "gpu", "off")
 RESTING_EFFECT = 0x1A  # MSI_MODE_RAINBOW_WAVE (OpenRGB MSIMotherboardCommon.h): the board's own animation while paused
