@@ -13,3 +13,5 @@ jobs:
         run: node tests/js/colour.test.js
       - name: History.js tests
         run: node tests/js/history.test.js
+      - name: Settings.js against engine.py
+        run: node tests/js/settings.test.js

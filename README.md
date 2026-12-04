@@ -112,7 +112,9 @@ and the wide fan view is its own file (`OverviewTab`, `ComposeTab`, `SetupTab`,
 `FansView` with a `FanCard` and its `CurveChart` per fan), built the first time the
 panel opens; the rows they share are `SectionHeader`, `StepRow`, `ToggleRow`,
 `ChoiceGrid` and `PlainText`. `Colour.js`, `Curve.js` and `History.js` hold the
-colour, curve and history maths, tested under Node.
+colour, curve and history maths, and `Settings.js` the settings edits that must stay
+valid for the engine (deleting a palette moves the scenes and Modes off it), all
+tested under Node.
 
 The status line carries the readings every second; palettes, fan roles, each
 fan's curves and the engine's lists (sources, built-in palettes, resting looks,
@@ -250,6 +252,7 @@ mkdir -p /tmp/qs-import && ln -sfn "$OMARCHY_PATH/shell" /tmp/qs-import/qs
 node tests/js/curve.test.js                   # Curve.js, the curve-editing rules
 node tests/js/colour.test.js                  # Colour.js, the panel's previews, against engine.py
 node tests/js/history.test.js                 # History.js, the temperature rings
+node tests/js/settings.test.js                # Settings.js, settings edits the engine must accept
 ```
 
 qmllint's remaining warnings are `Style.font.*`, `Style.bar`, `Commons.Color.popups`

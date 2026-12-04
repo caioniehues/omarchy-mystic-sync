@@ -7,6 +7,7 @@ import qs.Commons as Commons
 import qs.Ui
 import "Colour.js" as Colour
 import "Curve.js" as Curve
+import "Settings.js" as Settings
 
 // Thermal RGB: the bar icon shows the hottest temperature in the live case colour; the panel shows the readings and
 // owns the settings. The engine runs in Service.qml.
@@ -540,14 +541,8 @@ Panel {
     select(-1)
   }
   function deletePalette() {
-    var custom = JSON.parse(JSON.stringify(settings.palettes || {}))
-    delete custom[cName]
     cError = ""
-    saveSettings({
-      palettes: custom,
-      palette: settings.palette === cName ? "hue" : settings.palette,
-      gpuPalette: settings.gpuPalette === cName ? "" : settings.gpuPalette
-    })
+    saveSettings(Settings.deletePalette(settings, cName))
     activeTab = "overview"
     select(-1)
   }

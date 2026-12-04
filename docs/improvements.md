@@ -215,12 +215,15 @@ captures allowed; no CoolerControl writes needed. Test assertions may change for
    Built: the check runs only while `identify.json` exists, so a job never calls `_recover` for nothing (an existing
    test stubs `_recover` to raise, and its next job must still run). Both new tests fail on the old engine.
 
-### 13. Deleting a palette cleans up after it (about 15 min)
+### 13. Deleting a palette cleans up after it (about 15 min) — done
 
 1. B2: `deletePalette` also points scenes using it at `hue` / `""`, and drops the `presetPalettes` entries
    naming it.
    → verify: `parse_config` on the settings the panel writes reports no error; live: save a palette, a scene on
    it, delete the palette, and check the scene chip stays with no warning.
+   Built: the edit moved to `Settings.js` (`deletePalette`), so `tests/js/settings.test.js` runs it under Node and
+   hands the settings it leaves to `parse_config`: every scene kept, no error. The panel can't be clicked from here,
+   so the live check is that it loads (`look plugin`, `qs log`) rather than the delete by hand.
 
 ### 14. Composer sliders keep their values (about 20 min)
 
