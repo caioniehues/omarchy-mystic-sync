@@ -21,6 +21,17 @@ Column {
   readonly property var points: widget.service ? widget.service.history[historyWindow] : []
   onHistoryWindowChanged: sparkline.requestPaint()
   property string sceneError: ""
+  // The FANS rows repeat over the fans' labels, which change only when a fan comes or goes: service.fans is a new array
+  // every second, and a Repeater over it would rebuild every row, so their duty bars would never animate.
+  readonly property var fans: widget.service ? widget.service.fans : []
+  property var fanLabels: []
+  function syncFanLabels() {
+    const labels = []
+    for (const f of fans) labels.push(f.label)
+    if (labels.join("\u0001") !== fanLabels.join("\u0001")) fanLabels = labels
+  }
+  onFansChanged: syncFanLabels()
+  Component.onCompleted: syncFanLabels()
   spacing: Style.space(8)
 
   SectionHeader {
@@ -368,10 +379,11 @@ Column {
     width: parent.width
     spacing: Style.space(3)
     Repeater {
-      model: tab.widget.service ? tab.widget.service.fans : []
+      model: tab.fanLabels
       Item {
         id: fanRow
-        required property var modelData
+        required property string modelData
+        readonly property var fan: tab.widget.fanByLabel(modelData) || ({ label: modelData, rpm: null, duty: null })
         width: parent.width
         height: fanText.implicitHeight + Style.space(4)
         Rectangle {
@@ -384,7 +396,7 @@ Column {
           anchors.top: parent.top
           anchors.bottom: parent.bottom
           radius: 2
-          width: parent.width * Math.max(0, Math.min(1, (fanRow.modelData.duty === null ? 0 : fanRow.modelData.duty) / 100))
+          width: parent.width * Math.max(0, Math.min(1, (fanRow.fan.duty === null ? 0 : fanRow.fan.duty) / 100))
             * (tab.widget.opened ? 1 : 0)
           color: tab.widget.subtleFill
           Behavior on width { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
@@ -394,15 +406,15 @@ Column {
           anchors.left: parent.left
           anchors.leftMargin: Style.space(4)
           anchors.verticalCenter: parent.verticalCenter
-          color: fanRow.modelData.stalled ? tab.widget.alertColor : tab.widget.popupText
+          color: fanRow.fan.stalled ? tab.widget.alertColor : tab.widget.popupText
           font.pixelSize: Style.font.bodySmall
           text: tab.strings.t("popup.fan")
-            .arg(fanRow.modelData.label)
-            .arg(Commons.I18n.formatNumber(fanRow.modelData.rpm === null ? 0 : fanRow.modelData.rpm))
-            .arg(Commons.I18n.formatNumber(fanRow.modelData.duty === null ? 0 : fanRow.modelData.duty))
+            .arg(fanRow.fan.label)
+            .arg(Commons.I18n.formatNumber(fanRow.fan.rpm === null ? 0 : fanRow.fan.rpm))
+            .arg(Commons.I18n.formatNumber(fanRow.fan.duty === null ? 0 : fanRow.fan.duty))
         }
         Rectangle {          // badged in its row, as storage-drives badges a drive
-          visible: fanRow.modelData.stalled === true
+          visible: fanRow.fan.stalled === true
           anchors.right: parent.right
           anchors.rightMargin: Style.space(4)
           anchors.verticalCenter: parent.verticalCenter

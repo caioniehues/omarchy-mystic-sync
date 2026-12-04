@@ -250,15 +250,19 @@ captures allowed; no CoolerControl writes needed. Test assertions may change for
    tests. S12: one read of `modes.json` gives the active Mode and the list.
    → verify: tests, ruff (no new findings), the engine's status line unchanged in shape.
    Built: `outputs()` is `gpu_output()`; `frame()`'s test now checks `frame_slots`, the one the engine sends, and the
-   1-step test drives `show_slots`. `cc_modes()` replaces `mode_list` and `active_mode`. engine.py is 29 lines
+   1-step test drives `show_slots`. `cc_modes()` replaces `mode_list` and `active_mode`. engine.py is 27 lines
    shorter. Checked with `engine.run()` and both LEDs stubbed (`/tmp/trgb_status.py`), old and new side by side:
    the same keys on the first and later status lines, the same Modes and active Mode.
 
-### 17. Overview fan rows kept (about 10 min)
+### 17. Overview fan rows kept (about 10 min) — done
 
 1. L1: the rows repeat over the fans' labels, as the cards do, so they live across status lines and their
    width animates.
    → verify: live capture; `qs log` clean.
+   Built: counted with a temporary `console.log` in each row's `Component.onCompleted`, the panel open for about 7 s:
+   48 rows built before, 6 after. Captures of Overview, Compose, Setup and the wide view after a shell restart, and
+   `qs log` had no Thermal RGB warning. Seen on the way, not changed: Compose's "Use" button (seen range) is cut
+   off at the right edge, and the header meta still ends in "GPU …" (L7).
 
 ## Checks for every phase
 
