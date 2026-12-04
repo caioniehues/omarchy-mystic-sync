@@ -1,6 +1,6 @@
 # Sapphire Nitro Glow V3 chip (RX 7800 XT Nitro+)
 
-The card's LED microcontroller, as found when a power cut left the light bar
+The card's LED chip, as found when a power cut left the light bar
 dark and then a third lit. `NitroGlow.restore` in `engine.py` restores the two registers a power cut
 resets; everything else here is reference for the next time the LEDs misbehave.
 

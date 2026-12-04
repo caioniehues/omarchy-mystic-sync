@@ -2,7 +2,7 @@
 """LED engine for the caio.thermal-rgb Omarchy plugin.
 
 Turns a source (by default the intake fans' duty) into a colour from a palette
-and streams it to the MSI Mystic Light controller, and another source (by
+and streams it to the MSI Mystic Light board, and another source (by
 default the GPU curve's duty at the junction temperature) to the Sapphire Nitro
 Glow GPU LED. Supports OKLCH/HSV/RGB palettes, live Omarchy theme sync, gamma
 brightness + Nitro+ hardware brightness, and going dark with the screens
@@ -359,11 +359,11 @@ def role_settings(config, cpu_model=None):
     return out
 
 
-def draft_level(chain, graphs, offset, source, temps, role):
-    """The 0..1 a LED following source would show at temps if a header in role ran these curves instead, or None
-    when that LED doesn't follow the role (or the draft can't be read)."""
-    follows = {"fans": "intake", "gpu-curve": "intake", "cpu-fans": "cpu"}.get(source)
-    if follows != role:
+def draft_level(chain, graphs, offset, source, temps, fan):
+    """The 0..1 a LED following source would show at temps if header fan ran these curves instead, or None when that
+    LED doesn't read fan (Apply gives another header of the role its own copy) or the draft can't be read."""
+    follows = {"fans": FAN_HEADERS["fans"], "gpu-curve": FAN_HEADERS["fans"], "cpu-fans": FAN_HEADERS["cpu-fans"]}.get(source)
+    if follows != fan:
         return None
     try:
         draft = dict(chain, graphs=[dict(g, points=[(float(t), float(d)) for t, d in pts])
@@ -938,26 +938,40 @@ class CoolerControl:
         self._recover()
 
     def _game_start(self, uid):
-        """Switches to the game Mode, keeping the active one in game.json to come back to."""
+        """Switches to the game Mode, keeping the active one in game.json to come back to, or with none active, each
+        header's profile."""
         if os.path.exists(self.game_path):
             return
         if self.held():
             raise CCError("release the held fans first: game mode left the fans as they are")
         if uid not in {m["uid"] for m in self.request("GET", "/modes")["modes"]}:
             raise CCError("the game mode's Mode is gone: pick another in the fan view")
-        self.save(self.game_path, {"mode": self.active_uid(), "game": uid})
+        active = self.active_uid()
+        self.save(self.game_path, {"mode": active, "game": uid, "assigned": None if active else self.board()[1]})
         self.request("POST", f"/modes-active/{uid}")
 
     def _game_end(self):
-        """Back to the Mode the game started on, unless another became active during the game: the user's change wins
-        (a hold or an Identify clears the active Mode, so it counts too)."""
+        """Back to the Mode the game started on, or the profiles it started with, unless another Mode became active
+        during the game: the user's change wins (a hold or an Identify clears the active Mode, so it counts too). A
+        profile deleted meanwhile leaves its header on the game Mode's, and the error says which."""
         if not os.path.exists(self.game_path):
             return
         with open(self.game_path) as f:
             game = json.load(f)
-        if self.active_uid() == game["game"]:
+        back, gone = self.active_uid() == game["game"], []
+        if back and game["mode"]:
             self.reactivate(game["mode"])
+        elif back and game.get("assigned"):   # no Mode was active: the headers
+            board, now = self.board()
+            profiles = {p["uid"] for p in self.request("GET", "/profiles")["profiles"]}
+            gone = [fan for fan, uid in game["assigned"].items() if uid not in profiles]
+            for fan, uid in game["assigned"].items():
+                if fan not in gone and now.get(fan) != uid:
+                    self.request("PUT", f"/devices/{board}/settings/{fan}/profile", {"profile_uid": uid})
         os.unlink(self.game_path)
+        if gone:
+            raise CCError(f"{', '.join(gone)} stay on the game Mode's profile: the one from before the game is gone "
+                          "from CoolerControl")
 
     def _recover(self):
         """Puts back the curve, and the Mode, of a fan an Identify left flat out (the engine stopped mid-way). A failure
@@ -1514,7 +1528,7 @@ def usb_device(hidraw_dir):
 
 
 class MysticLight:
-    """MSI Mystic Light 185-byte controller (USB 0db0:0076) over hidraw."""
+    """The MSI Mystic Light board (USB 0db0:0076, the 185-byte protocol) over hidraw."""
     RETRY = 2.0
     SETTLE = 0.1   # the board drops a frame sent right after the enable report (50 ms is enough)
     REFRESH = 1.0  # resend an unchanged frame this often, so a dropped one can't leave the LEDs dark
@@ -1612,7 +1626,7 @@ class MysticLight:
             self.state = "error"
 
     def reset(self):
-        """USB-reset the controller (un-wedges it; the user has an ACL on the node), then re-open.
+        """USB-reset the board (un-wedges it; the user has an ACL on the node), then re-open.
 
         True when the reset went through."""
         self.reset_error = ""
@@ -2006,13 +2020,12 @@ def run(board, gpu_led):
                     cc.submit("hold", msg["role"], msg.get("duty"), need)
                 elif cmd == "cc_release" and msg.get("role") in ROLES:
                     cc.submit("release", msg["role"])
-                elif (cmd == "cc_preview" and chains.get(msg.get("fan")) and isinstance(msg.get("graphs"), list)
-                      and (role := role_of(msg["fan"]))):
+                elif cmd == "cc_preview" and chains.get(msg.get("fan")) and isinstance(msg.get("graphs"), list):
                     fan = msg["fan"]
                     temps = {"cpu": s["cpu"], "gpu": s["gpu"]} if s else {"cpu": None, "gpu": None}
                     for led, src_key, pal in (("case", "caseSource", cfg["palette"]),
                                               ("gpu", "gpuSource", cfg["gpuPalette"] or cfg["palette"])):
-                        lv = draft_level(chains[fan], msg["graphs"], msg.get("offset"), cfg[src_key], temps, role)
+                        lv = draft_level(chains[fan], msg["graphs"], msg.get("offset"), cfg[src_key], temps, fan)
                         if lv is not None:   # the case LED first: one LED previews at a time
                             sweep = None
                             preview = (led, led_colour(cfg[src_key], lv, cfg, pal, theme_stops))

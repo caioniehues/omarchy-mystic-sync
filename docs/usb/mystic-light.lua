@@ -1,5 +1,5 @@
--- Wireshark dissector for the MSI Mystic Light 185-byte controller (USB 0db0:0076).
--- Written from the protocol in NOTES.md ("Mystic Light protocol", "USB evidence"); there is no checksum.
+-- Wireshark dissector for the MSI Mystic Light board's 185-byte protocol (USB 0db0:0076).
+-- Written from the protocol in NOTES.md ("Working method", "USB evidence"); there is no checksum.
 -- Load it with a capture:
 --   wireshark -X lua_script:docs/usb/mystic-light.lua docs/usb/mystic2.pcapng
 --   tshark -X lua_script:docs/usb/mystic-light.lua -r capture.pcapng -Y mysticlight

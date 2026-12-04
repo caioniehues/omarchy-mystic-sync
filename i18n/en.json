@@ -227,7 +227,7 @@
   "health.fans": "No fan sensors (%1): the nct6687 module did not build for this kernel. Reinstall nct6687d-dkms-git and reboot.",
   "health.stall": "Not spinning although driven: %1. Check the fan and its cable.",
   "health.coolercontrol": "CoolerControl is %1: the fans hold their last duty and the LEDs stop following the load.",
-  "health.board": "LED controller %1: check the /dev/hidraw permissions or press Reset LEDs.",
+  "health.board": "Mystic Light board %1: check the /dev/hidraw permissions or press Reset LEDs.",
   "health.gpu_led": "GPU LED %1: check that /dev/i2c-* for the GPU is readable by your user.",
   "health.curves": "CoolerControl's fan curves are %1 (/etc/coolercontrol/config.toml can't be read): the fan sources hold their last colour."
 }

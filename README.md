@@ -5,7 +5,7 @@ hard the machine is working, and shows the temperatures, fan speeds and
 lighting health in the bar. It talks to the hardware directly (USB HID and
 I²C) from one stdlib-only Python script; no OpenRGB server.
 
-- Each LED follows a source: `fans` (the intake fans' duty from CoolerControl),
+- Each LED follows a source: `fans` (the intake fans' duty from CoolerControl, read on System Fan #1),
   `cpu-fans` (the CPU cooler's duty), `gpu-curve` (the duty the intake's GPU curve
   asks for at the junction temperature); each spans its own curve's lowest to highest
   duty, so the palette's top colour stays reachable after any edit or preset change;
@@ -48,8 +48,9 @@ I²C) from one stdlib-only Python script; no OpenRGB server.
   engine restart (a failed hand-back is retried every minute, and before anything else
   is written to CoolerControl, so a second Identify can't strand the first fan; a curve
   deleted meanwhile is reported instead of retried).
-  While a curve is dragged, the LEDs that follow its role preview the colour it would
-  light at the current temperatures.
+  While a curve is dragged, a LED that reads its header previews the colour it would
+  light at the current temperatures (System Fan #1 for `fans` and `gpu-curve`, the CPU
+  fan for `cpu-fans`; the case LED first when both read it).
 - The fan view's FAN PRESETS, under the cards, switches CoolerControl's own Silent / Balanced / Performance
   profiles for the CPU cooler and the case fans (CoolerControl keeps intake and exhaust
   on one preset), generated once and kept as a Mode named `Thermal RGB · CPU … · Case …`;
@@ -69,8 +70,9 @@ I²C) from one stdlib-only Python script; no OpenRGB server.
 - Game mode: the fan view's GAME MODE names a CoolerControl Mode for games. While a
   window Omarchy tags `game` is open (its `games.lua` rules: Steam and Proton games,
   Minecraft, RetroArch), that Mode runs; 30 s after the last one closes, the Mode from
-  before comes back, unless another was picked in the meantime. The Mode to come back
-  to is kept in `~/.local/state/caio.thermal-rgb/game.json`, so an engine that stops
+  before comes back (with none active before, each header's profile from before), unless
+  another Mode was picked in the meantime. What to come back to is kept in
+  `~/.local/state/caio.thermal-rgb/game.json`, so an engine that stops
   mid-game puts it back 30 s after it starts again. A window tagged later
   (`hyprctl dispatch tagwindow +game`) counts from the next window that opens or
   closes: Hyprland sends no event for tags.

@@ -42,6 +42,7 @@ def cc_config(cpu_part, gpu_part):
     return ('[devices]\nboard = "nct6687"\ngpu = "amdgpu"\ncpu = "Test CPU"\n[device-settings.board]\n'
             + "".join(f'{fan} = {{ profile_uid = "{uid}" }}\n' for fan, uid in headers.items())
             + '[device-settings.gpu]\nfan1 = { profile_uid = "0" }\n'
+            + '[[profiles]]\nuid = "0"\nname = "Unmanaged"\np_type = "Default"\n'
             + graph("cooler", [[30.0, 40], [65.0, 100]], "cpu", "temp1")
             + graph("case_cpu", cpu_part, "cpu", "temp1") + graph("case_gpu", gpu_part, "gpu", "temp2")
             + '[[profiles]]\nuid = "intake"\nname = "Intake"\np_type = "Mix"\n'
@@ -699,17 +700,20 @@ class Roles(unittest.TestCase):
         ops = engine.plan_change(profiles, assigned, engine.ROLES["exhaust"], lambda p: p, [(50, -5)], "Exhaust", lambda: "x")
         self.assertEqual([(op[0], op[1]["uid"], op[1]["offset_profile"]) for op in ops], [("put", "exhaust", [[50, -5]])])
 
-    def test_a_draft_shows_on_the_leds_that_follow_its_role(self):
+    def test_a_draft_shows_on_the_leds_that_read_its_header(self):
         temps = {"cpu": 56.0, "gpu": 50.0}
         intake = self.chains["fan3"]
         same = [g["points"] for g in intake["graphs"]]
-        self.assertEqual(engine.draft_level(intake, same, None, "fans", temps, "intake"), 0.5)   # max(70 % at 56 °C CPU, 59 % at 50 °C GPU) over 40-100 %
+        self.assertEqual(engine.draft_level(intake, same, None, "fans", temps, "fan3"), 0.5)   # max(70 % at 56 °C CPU, 59 % at 50 °C GPU) over 40-100 %
         hotter = [same[0], [(30.0, 40), (50.0, 100)]]
-        self.assertEqual(engine.draft_level(intake, hotter, None, "gpu-curve", temps, "intake"), 1.0)
-        self.assertEqual(engine.draft_level(intake, same, None, "cpu-fans", temps, "intake"), None)
-        self.assertEqual(engine.draft_level(intake, [same[0]], None, "fans", temps, "intake"), None)   # a curve short
+        self.assertEqual(engine.draft_level(intake, hotter, None, "gpu-curve", temps, "fan3"), 1.0)
+        self.assertEqual(engine.draft_level(intake, same, None, "cpu-fans", temps, "fan3"), None)
+        self.assertEqual(engine.draft_level(intake, [same[0]], None, "fans", temps, "fan3"), None)   # a curve short
+        # Apply gives fan5 (or fan2) its own copy, and the LED keeps reading fan3 (or fan1): no preview it won't show.
+        self.assertEqual([engine.draft_level(intake, same, None, src, temps, fan)
+                          for src, fan in (("fans", "fan5"), ("gpu-curve", "fan5"), ("cpu-fans", "fan2"))], [None, None, None])
 
-    def test_each_header_is_in_one_role_and_the_empty_one_in_none(self):   # cc_preview previews only a role's header
+    def test_each_header_is_in_one_role_and_the_empty_one_in_none(self):   # the fan list leaves a header in none out
         self.assertEqual([engine.role_of(f) for f in ("fan1", "fan2", "fan3", "fan4", "fan5", "fan6", None)],
                          ["cpu", "cpu", "intake", None, "intake", "exhaust", None])
 
@@ -1130,6 +1134,29 @@ class CoolerControlRoles(unittest.TestCase):
         self.client.submit("game_end")
         self.run_jobs()
         self.assertEqual((self.cc.active, os.path.exists(self.client.game_path)), ("mine", False))
+
+    def test_a_game_started_with_no_active_mode_puts_the_headers_back(self):
+        self.modes()
+        self.cc.active, self.cc.assigned["fan3"] = None, "exhaust"   # set in CoolerControl's UI: no Mode active
+        before = dict(self.cc.assigned)
+        self.client.submit("game_start", "loud")
+        self.run_jobs()
+        self.assertEqual((self.cc.active, self.cc.assigned["fan1"], self.cc.assigned["fan3"]), ("loud", "manual 100", "intake"))
+        self.client.submit("game_end")
+        self.assertEqual(self.run_jobs()["error"], "")
+        self.assertEqual((self.cc.assigned, self.cc.active, os.path.exists(self.client.game_path)), (before, None, False))
+
+    def test_a_profile_deleted_during_the_game_is_reported_and_the_rest_put_back(self):
+        self.modes()
+        self.cc.profiles["mine"] = dict(self.cc.profiles["intake"], uid="mine")
+        self.cc.active, self.cc.assigned["fan3"], self.cc.assigned["fan6"] = None, "mine", "intake"
+        self.client.submit("game_start", "loud")
+        self.run_jobs()
+        del self.cc.profiles["mine"]   # deleted in CoolerControl while the game runs
+        self.client.submit("game_end")
+        self.assertIn("fan3", self.run_jobs()["error"])
+        self.assertEqual((self.cc.assigned["fan1"], self.cc.assigned["fan3"], self.cc.assigned["fan6"],
+                          os.path.exists(self.client.game_path)), ("cooler", "intake", "intake", False))
 
     def test_a_game_leaves_held_fans_and_missing_modes_alone(self):
         self.modes()

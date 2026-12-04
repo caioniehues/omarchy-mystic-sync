@@ -3,7 +3,7 @@
 #   sudo cp 99-thermal-rgb.rules /etc/udev/rules.d/
 #   sudo udevadm control --reload-rules && sudo udevadm trigger
 
-# MSI Mystic Light 185-byte controller (USB 0db0:0076): hidraw + USB reset node
+# MSI Mystic Light board, 185-byte protocol (USB 0db0:0076): hidraw + USB reset node
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="0db0", ATTRS{idProduct}=="0076", TAG+="uaccess"
 SUBSYSTEM=="usb", ATTR{idVendor}=="0db0", ATTR{idProduct}=="0076", TAG+="uaccess"
 

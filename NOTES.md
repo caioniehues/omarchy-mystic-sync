@@ -156,7 +156,7 @@ Machine: MSI B650 GAMING PLUS WIFI (MS-7E26), Ryzen 5 7600X, Sapphire RX 7800 XT
   real failures with `usb.urb_type == 'C' && usb.urb_status != 0`. A 67 s capture (2026-12-03) had 287/287 frames OK.
 
 ## Pitfalls seen
-- The controller **wedged** after heavy experimental traffic: it stopped redrawing even valid writes.
+- The board **wedged** after heavy experimental traffic: it stopped redrawing even valid writes.
   `sudo usbreset 0db0:0076` recovered it. The engine resets it once per boot and from the popup's Reset LEDs button.
 - Static mode (0x52 only): the board stores colours but redraws inconsistently, and forced redraws blink. Don't use it.
 - OpenRGB: per-board table for 0x7E26 assumes 0 onboard/2 JRGB layout; its Direct mode didn't work reliably here
@@ -209,7 +209,7 @@ The engine exits when stdin closes, so hold a FIFO open:
 D=$(mktemp -d) && mkfifo $D/in
 setsid sh -c "exec sleep 3600 > $D/in" </dev/null >/dev/null 2>&1 &
 setsid sh -c "exec python3 -u ~/.config/omarchy/plugins/caio.thermal-rgb/engine.py < $D/in > $D/out.log 2> $D/err.log" </dev/null &
-echo '{"cmd":"reset"}' > $D/in     # USB-reset the controller
+echo '{"cmd":"reset"}' > $D/in     # USB-reset the board
 tail -1 $D/out.log | jq .           # status
 ```
 Stop it by its exact PID (`ps -eo pid,args`). Don't use `pkill -f`: it matches the calling shell.
