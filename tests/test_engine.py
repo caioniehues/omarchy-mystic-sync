@@ -294,19 +294,15 @@ class Smoothing(unittest.TestCase):
         self.assertEqual(engine.smooth(None, 0.4, 0.1), 0.4)
 
 
-class Headers(unittest.TestCase):
-    CASE, GPU = [(1, 1, 1)] * 240, [(2, 2, 2)] * 240
-
-    def test_default_routing_keeps_the_case_frame(self):
-        self.assertEqual(engine.route_headers(self.CASE, self.GPU, engine.DEFAULT_CONFIG["headers"]), self.CASE)
-
-    def test_each_header_takes_its_own_slots(self):
-        out = engine.route_headers(self.CASE, self.GPU,
-                                   {"JRGB1": "off", "JRGB2": "case", "JRAINBOW1": "gpu", "JRAINBOW2": "case"})
-        self.assertEqual(out[0], (0, 0, 0))
-        self.assertEqual(out[1], (1, 1, 1))
-        self.assertEqual(out[2:42], [(2, 2, 2)] * 40)
-        self.assertEqual(out[42:], [(1, 1, 1)] * 198)
+class Manifest(unittest.TestCase):
+    def test_the_settings_form_offers_what_the_engine_takes(self):   # the manifest is a copy that drifted once
+        with open(os.path.join(os.path.dirname(__file__), "..", "manifest.json")) as f:
+            bar = json.load(f)["barWidget"]
+        options = {e["key"]: tuple(e["options"]) for e in bar["schema"] if e["type"] == "enum"}
+        self.assertEqual(options, {"caseSource": engine.SOURCES, "gpuSource": engine.SOURCES, "effect": engine.EFFECTS,
+                                   "restBoard": tuple(engine.BOARD_RESTS), "restGpu": tuple(engine.GPU_RESTS)})
+        plain = {k: v for k, v in engine.DEFAULT_CONFIG.items() if k not in ("palettes", "ranges")}
+        self.assertEqual(bar["defaults"], plain)
 
 
 class Palettes(unittest.TestCase):
@@ -374,15 +370,17 @@ class ConfigCommand(unittest.TestCase):
         self.assertLess(len(json.dumps(engine.palettes_for_status(cfg), separators=(",", ":"))), 5000)
 
     def test_v2_settings_validation(self):
-        cfg, errors = engine.parse_config({
-            "gpuPalette": "violet", "effect": "wave", "nightDim": True,
-            "nightBrightness": 20, "mediaDim": True, "lightsOff": True,
-        })
+        cfg, errors = engine.parse_config({"gpuPalette": "violet", "effect": "solid", "lightsOff": True})
         self.assertEqual(errors, [])
-        self.assertEqual((cfg["gpuPalette"], cfg["effect"], cfg["nightDim"], cfg["nightBrightness"], cfg["mediaDim"]),
-                         ("violet", "wave", True, 20, True))
-        _, bad = engine.parse_config({"gpuPalette": "nope", "effect": "rainbow", "nightDim": "yes", "nightBrightness": 200})
-        self.assertEqual(len(bad), 4)
+        self.assertEqual((cfg["gpuPalette"], cfg["effect"]), ("violet", "solid"))
+        _, bad = engine.parse_config({"gpuPalette": "nope", "effect": "rainbow", "brightness": 200})
+        self.assertEqual(len(bad), 3)
+
+    def test_settings_of_cut_features_fall_back(self):   # effects, sources and keys removed on 2026-12-04
+        cfg, errors = engine.parse_config({"effect": "wave", "caseSource": "max-fans", "gpuSource": "exhaust-fans",
+                                           "headers": {"JRAINBOW1": "gpu"}, "nightDim": True, "mediaDim": True})
+        self.assertEqual((cfg["effect"], cfg["caseSource"], cfg["gpuSource"], len(errors)), ("solid", "fans", "gpu-curve", 3))
+        self.assertNotIn("headers", cfg)
 
     def test_lights_off_setting(self):
         cfg, errors = engine.parse_config({"lightsOff": True})
@@ -392,18 +390,15 @@ class ConfigCommand(unittest.TestCase):
         self.assertFalse(cfg["lightsOff"])
         self.assertEqual(errors, ["lightsOff must be a boolean"])
 
-    def test_enabled_ranges_and_headers(self):
-        cfg, errors = engine.parse_config({"enabled": False, "ranges": {"cpu-temp": [50, 80]},
-                                           "headers": {"JRAINBOW1": "gpu", "JRGB2": "off"}})
+    def test_enabled_and_ranges(self):
+        cfg, errors = engine.parse_config({"enabled": False, "ranges": {"cpu-temp": [50, 80]}})
         self.assertEqual(errors, [])
         self.assertFalse(cfg["enabled"])
         self.assertEqual(cfg["ranges"], dict(engine.DEFAULT_CONFIG["ranges"], **{"cpu-temp": [50, 80]}))
-        self.assertEqual(cfg["headers"], dict(engine.DEFAULT_CONFIG["headers"], JRAINBOW1="gpu", JRGB2="off"))
-        cfg, bad = engine.parse_config({"enabled": "no", "headers": {"JCORSAIR": "case", "JRAINBOW2": "both"},
+        cfg, bad = engine.parse_config({"enabled": "no",
                                         "ranges": {"cpu-temp": [80, 50], "fans": [0, 1], "gpu-load": [0, 150]}})
-        self.assertEqual(len(bad), 6)
-        self.assertEqual((cfg["enabled"], cfg["ranges"], cfg["headers"]),
-                         (True, engine.DEFAULT_CONFIG["ranges"], engine.DEFAULT_CONFIG["headers"]))
+        self.assertEqual(len(bad), 4)
+        self.assertEqual((cfg["enabled"], cfg["ranges"]), (True, engine.DEFAULT_CONFIG["ranges"]))
         self.assertEqual(engine.parse_config({"ranges": 5})[1], ["ranges must be a map"])
 
     def test_resting_look_settings(self):
@@ -513,10 +508,9 @@ class Roles(unittest.TestCase):
         duties = [70, 70, 40, 55, 55, 55]   # over cpu 40-100 %, intake 40-100 %, exhaust 25-85 %
         s = {"fans": [{"duty": d} for d in duties], "intake_pwm": 102, "gpu": None}
         level = lambda src: engine.source_level(src, s, engine.RANGES, self.chains)
-        self.assertEqual((level("cpu-fans"), level("exhaust-fans"), level("max-fans")), (0.5, 0.5, 0.5))
+        self.assertEqual((level("cpu-fans"), level("fans")), (0.5, 0.0))
         s["fans"][0]["duty"] = None
         self.assertEqual(level("cpu-fans"), None)
-        self.assertEqual(level("max-fans"), 0.5)
 
     def test_role_settings_read_the_function_and_smoothing(self):
         roles = engine.role_settings(self.cfg, "Test CPU")
@@ -585,8 +579,6 @@ class Roles(unittest.TestCase):
         hotter = [same[0], [(30.0, 40), (50.0, 100)]]
         self.assertEqual(engine.draft_level(intake, hotter, None, "gpu-curve", temps, "intake"), 1.0)
         self.assertEqual(engine.draft_level(intake, same, None, "cpu-fans", temps, "intake"), None)
-        exhaust = self.chains["fan4"]
-        self.assertEqual(engine.draft_level(exhaust, same, [(50, 0)], "exhaust-fans", temps, "exhaust"), 0.5)
         self.assertEqual(engine.draft_level(intake, [same[0]], None, "fans", temps, "intake"), None)   # a curve short
 
     def test_the_active_mode_is_read_from_modes_json(self):
@@ -963,20 +955,10 @@ class Outputs(unittest.TestCase):
                          ((10, 20, 30), (10, 20, 30)))
 
     def test_case_effects_render_240_slots(self):
-        solid = engine.render_case_slots("solid", (255, 0, 0), (0, 0, 255), 0.5, 1.0, 100, False)
+        solid = engine.render_case_slots("solid", (255, 0, 0), 0.5, 100, False)
         self.assertEqual(len(solid), 240)
         self.assertEqual(solid[0], (255, 0, 0))
-        dual = engine.render_case_slots("dual", (255, 0, 0), (0, 0, 255), 0.5, 1.0, 100, False)
-        self.assertEqual(dual[:8], [(255, 0, 0)] * 8)
-        self.assertEqual(dual[8:], [(0, 0, 255)] * 232)
-        wave = engine.render_case_slots("wave", (0, 255, 0), (0, 0, 255), 0.5, 0.3, 100, False)
-        self.assertEqual(len(wave), 240)
-        self.assertGreater(len(set(wave[:16])), 1)  # ring has varying brightness
-        self.assertEqual(wave[:12], wave[12:24])     # one ring per fan of 12 LEDs
-        breathe = engine.render_case_slots("breathe", (0, 0, 255), (0, 0, 255), 0.5, 0.0, 100, False)
-        self.assertEqual(len(breathe), 240)
-        self.assertLess(breathe[0][2], 255)
-        dark = engine.render_case_slots("wave", (255, 255, 255), (255, 255, 255), 1.0, 0.5, 100, True)
+        dark = engine.render_case_slots("solid", (255, 255, 255), 1.0, 100, True)
         self.assertEqual(dark, [(0, 0, 0)] * 240)
 
 
@@ -1052,7 +1034,6 @@ class Screens(unittest.TestCase):
         self.assertTrue(dpms.ensure_connected(0.0))
         self.assertIsNotNone(dpms.fileno())
         self.assertFalse(dpms.dark)
-        self.assertFalse(dpms.media_fs)
         t_ev.join(timeout=1.0)
         self.assertEqual(len(ev_conn_holder), 1)
         ev_conn = ev_conn_holder[0]
@@ -1065,26 +1046,10 @@ class Screens(unittest.TestCase):
         dpms.on_readable()
         self.assertTrue(dpms.dark)
 
-        state["win"] = {"fullscreen": 1, "class": "mpv"}
-        ev_conn.sendall(b"fullscreen>>1\n")
-        self.assertTrue(select.select([dpms.fileno()], [], [], 1.0)[0])
-        dpms.on_readable()
-        self.assertTrue(dpms.media_fs)
-
         ev_conn.close()
         self.assertTrue(select.select([dpms.fileno()], [], [], 1.0)[0])
         dpms.on_readable()
         self.assertIsNone(dpms.fileno())
-
-    def test_night_light_detection(self):
-        root = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, root)
-        saved = engine.PROC
-        engine.PROC = root
-        self.addCleanup(setattr, engine, "PROC", saved)
-        self.assertFalse(engine.night_light_active())
-        put(root, "1234/comm", "hyprsunset\n")
-        self.assertTrue(engine.night_light_active())
 
     def test_screensaver_detection(self):
         root = tempfile.mkdtemp()

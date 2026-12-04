@@ -6,10 +6,9 @@ lighting health in the bar. It talks to the hardware directly (USB HID and
 I²C) from one stdlib-only Python script; no OpenRGB server.
 
 - Each LED follows a source: `fans` (the intake fans' duty from CoolerControl),
-  `cpu-fans` and `exhaust-fans` (that role's duty), `max-fans` (the busiest of the
-  three roles), `gpu-curve` (the duty the intake's GPU curve asks for at the junction
-  temperature); each spans its own curve's lowest to highest duty, so the palette's top
-  colour stays reachable after any edit, preset or pressure change;
+  `cpu-fans` (the CPU cooler's duty), `gpu-curve` (the duty the intake's GPU curve
+  asks for at the junction temperature); each spans its own curve's lowest to highest
+  duty, so the palette's top colour stays reachable after any edit or preset change;
   `cpu-temp`, `gpu-temp`, `cpu-load`, `gpu-load`, `hottest` / `busiest`
   (whichever of CPU and GPU is further into its range) or `off` (that LED dark).
   Temperatures and loads map through editable ranges.
@@ -18,17 +17,13 @@ I²C) from one stdlib-only Python script; no OpenRGB server.
   or your own), with optional independent palettes for Case and GPU, gamma-corrected
   brightness (and hardware brightness `0x3E` on the Nitro+), and 30 fps easing that
   shows heat at once (τ 0.07 s) and lets cooling drift (τ 1 s).
-- Case fans support `solid`, `breathe`, `wave`, and `dual` (two-zone) effects
-  over the 240-LED per-slot stream; each header (JRGB1/2, JRAINBOW1/2) can follow
-  the case colour, the GPU colour or stay off.
 - Pause (the panel's switch, `enabled: false`, or `omarchy-shell caio.thermal-rgb pause`)
   hands both devices back one of their own effects: the board's rainbow wave, colour
   shift, or breathing/static in the theme accent, and the GPU's rainbow, runway,
   colour cycle or off. Omarchy's screensaver gets the same hand-off, and stopping
   the engine leaves that look instead of freezing the last frame.
-- Ambient awareness: goes dark when Hyprland turns every screen off (via
-  `.socket2.sock`), optionally dims with Night Light (`hyprsunset`), and
-  optionally turns off during fullscreen media playback.
+- Goes dark when Hyprland turns every screen off (via `.socket2.sock`), and with
+  Lights off; both win over a pause and over the screensaver's hand-off.
 - A fan that reads 0 rpm for 3 s while CoolerControl drives it (CPU fan, pump, or
   the six-fan splitter, which reports one rpm for all six) turns the bar icon into
   a warning and is badged "NOT SPINNING" in the panel's fan list.
@@ -64,7 +59,7 @@ I²C) from one stdlib-only Python script; no OpenRGB server.
   with the live CPU/GPU temperatures and loads and the pause switch, over three tabs
   (`Overview` / `Compose` / `Setup`): a 60 s CPU/GPU thermal sparkline,
   dual-marker palette scale, quick brightness & lights toggle, fan headers with
-  duty bars, inline source/effect/header/ambient/paused-look controls, and a
+  duty bars, inline source and paused-look controls, and a
   draggable-stop palette composer whose stops read in the source's units (°C,
   % load, % duty), with Low/High range fields, the range seen since the engine
   started (one click to use it), and live hardware sweep testing.
@@ -81,7 +76,7 @@ supported: the GPU LED is only written on that card's PCI subsystem
 /sys hwmon (k10temp, amdgpu, nct6687) ─┐                      ┌─ 0x53 frames (240 slots), 0x52 rest → /dev/hidraw* → Mystic Light → fans
 /proc/stat, gpu_busy_percent ──────────┼─ engine.py (4 Hz) ───┤
 /etc/coolercontrol/config.toml ────────┤   ≤ 30 fps easing    └─ regs 0x1A-0x1C, 0x3E → /dev/i2c-N → Nitro Glow → GPU LED
-Hyprland .socket2.sock, /proc (night) ─┘
+Hyprland .socket2.sock, /proc ────────┘
           stdout: one JSON status line per second   ▲ stdin: reset, config, theme, preview, sweep
                         ▼                            │
                  Service.qml ◄──── settings ──── Panel.qml
@@ -154,19 +149,19 @@ In the widget's settings (stored in `shell.json` with the bar entry):
 | `gpuSource` | what the GPU LED follows | `gpu-curve` |
 | `palette` | case palette name (`hue`, `omarchy`, `thermal`, `ice-fire`, `traffic`, `violet`, or custom) | `hue` |
 | `gpuPalette` | independent GPU palette name, or `""` to follow `palette` | `""` |
-| `effect` | case fan effect (`solid`, `breathe`, `wave`, `dual`) | `solid` |
+| `effect` | case fan effect (`solid`) | `solid` |
 | `brightness` | 0–100 % (gamma-corrected on case, hardware `0x3E` on GPU) | `100` |
 | `lightsOff` | keep LEDs dark even while screens are on (also middle-click bar icon) | `false` |
-| `nightDim` | cap brightness while `hyprsunset` (Night Light) is active | `false` |
-| `nightBrightness` | brightness cap (%) during Night Light | `25` |
-| `mediaDim` | turn LEDs off during fullscreen media players/browsers | `false` |
 | `restBoard` | the fans while paused, during the screensaver and after the engine stops: `rainbow-wave`, `color-shift`, `breathing`, `static` (the last two in the theme accent) | `rainbow-wave` |
 | `restGpu` | the GPU LED then: `rainbow`, `runway`, `color-cycle`, `off` | `rainbow` |
 | `palettes` | custom palettes from the composer: name → `{"space": "oklch"\|"hsv"\|"rgb", "stops": [...]}` | `{}` |
 | `ranges` | low/high per reading, from the composer's Low/High fields: `cpu-temp`, `gpu-temp` (0–125 °C), `cpu-load`, `gpu-load` (0–100 %) | 40–90, 40–100, 0–100, 0–100 |
-| `headers` | `JRGB1`, `JRGB2`, `JRAINBOW1`, `JRAINBOW2` → `case`, `gpu` or `off` (Setup tab) | all `case` |
+| `presetPalette` | each Thermal RGB Mode remembers the case palette (Setup → FAN PRESETS, "Palette per preset") | `false` |
+| `presetPalettes` | the palette each Mode remembers: Mode name → palette name | `{}` |
+| `expanded` | the panel opens on the wide fan view (`e`) | `false` |
 
-`palettes`, `ranges` and `headers` are edited from the panel, not the settings form.
+`palettes`, `ranges`, `presetPalette`, `presetPalettes` and `expanded` are set from the panel, not the settings form.
+Keys this plugin no longer reads (`headers`, `nightDim`, `nightBrightness`, `mediaDim`) are ignored.
 Terms are defined in [GLOSSARY.md](GLOSSARY.md).
 Invalid settings fall back to the defaults and show as a warning in the popup.
 
@@ -181,10 +176,7 @@ Invalid settings fall back to the defaults and show as a warning in the popup.
 - **The fans share one LED stream.** The six intake fans are on a parallel
   splitter: every fan gets the same data from LED 1, so per-fan colours are
   impossible. Fans 1–3 have 10–12 LEDs, fans 4–6 have 8–9 (checked by eye,
-  NOTES.md). `solid` and `breathe` fill all 240 slots with one colour; `wave`
-  animates a 12-LED ring, as long as the biggest fans, so fans 4–6 show part of
-  it; `dual` puts the case colour on slots 0–7 (JRGB1, JRGB2 and the fans'
-  LEDs 1–6) and the GPU colour on slots 8+.
+  NOTES.md). `solid` fills all 240 slots with one colour.
 - **Mixed fan models render colours differently.** Fans 4–6 have a much
   stronger blue. Pure red, green, blue, blue-violet, purple and magenta match on
   both; anything mixing green, or red with a little blue, comes out bluer on
@@ -209,7 +201,7 @@ python3 -B -I -m unittest discover -s tests   # -B: a new __pycache__ in the plu
 omarchy plugin validate "$PWD"
 # qmllint finds qs.Commons/qs.Ui only under a qs/ directory, which Omarchy's shell/ is not:
 mkdir -p /tmp/qs-import && ln -sfn "$OMARCHY_PATH/shell" /tmp/qs-import/qs
-qmllint -I /tmp/qs-import Panel.qml Service.qml
+/usr/lib/qt6/bin/qmllint -I /tmp/qs-import Panel.qml Service.qml   # qmllint is not on PATH
 node tests/js/curve.test.js                   # Curve.js, the curve-editing rules
 ```
 

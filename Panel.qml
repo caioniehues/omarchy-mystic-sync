@@ -76,9 +76,8 @@ Panel {
   readonly property var palettes: service ? service.palettes : ({})
   readonly property var paletteNames: Object.keys(palettes)
   readonly property var builtinPalettes: ["hue", "omarchy", "thermal", "ice-fire", "traffic", "violet"]
-  readonly property var sourceList: ["fans", "cpu-fans", "exhaust-fans", "max-fans", "gpu-curve", "cpu-temp", "gpu-temp",
-    "cpu-load", "gpu-load", "hottest", "busiest", "off"]
-  readonly property var headerList: ["JRAINBOW1", "JRAINBOW2", "JRGB1", "JRGB2"]
+  readonly property var sourceList: ["fans", "cpu-fans", "gpu-curve", "cpu-temp", "gpu-temp", "cpu-load", "gpu-load",
+    "hottest", "busiest", "off"]
   readonly property var boardRests: ["rainbow-wave", "color-shift", "breathing", "static"]
   readonly property var gpuRests: ["rainbow", "runway", "color-cycle", "off"]
   // Colours that look the same on both fan models (README, "Mixed fan models").
@@ -480,12 +479,6 @@ Panel {
     ranges[cSource] = [lo, hi]
     saveSettings({ ranges: ranges })
   }
-  function saveHeader(name, route) {
-    var headers = JSON.parse(JSON.stringify(settings.headers || {}))
-    headers[name] = route
-    saveSettings({ headers: headers })
-  }
-
   function loadPalette(name, forceDuplicate) {
     var pal = palettes[name]
     if (!pal) return
@@ -2321,64 +2314,6 @@ Panel {
             PanelSeparator { foreground: root.popupText }
 
             SectionHeader {
-              icon: "󰥛"
-              text: strings.t("setup.effect")
-            }
-            ButtonGroup {
-              width: parent.width
-              options: [
-                { value: "solid", label: strings.t("setup.effect.solid") },
-                { value: "breathe", label: strings.t("setup.effect.breathe") },
-                { value: "wave", label: strings.t("setup.effect.wave") },
-                { value: "dual", label: strings.t("setup.effect.dual") }
-              ]
-              value: root.service ? root.service.effect : "solid"
-              foreground: root.popupText
-              fontFamily: Style.font.family
-              onChanged: function(v) { root.saveSettings({ effect: v }) }
-            }
-
-            PanelSeparator { foreground: root.popupText }
-
-            SectionHeader {
-              icon: "󱁑"
-              text: strings.t("setup.headers")
-            }
-            Repeater {
-              model: root.headerList
-              Item {
-                id: headerRow
-                required property string modelData
-                width: parent.width
-                height: routeGroup.implicitHeight
-                Text {
-                  anchors.left: parent.left
-                  anchors.verticalCenter: parent.verticalCenter
-                  textFormat: Text.PlainText
-                  color: root.popupText
-                  font.family: Style.font.family
-                  font.pixelSize: Style.font.bodySmall
-                  text: headerRow.modelData
-                }
-                ButtonGroup {
-                  id: routeGroup
-                  anchors.right: parent.right
-                  options: [
-                    { value: "case", label: strings.t("popup.case") },
-                    { value: "gpu", label: strings.t("popup.gpu_led") },
-                    { value: "off", label: strings.t("setup.route.off") }
-                  ]
-                  value: root.service && root.service.headers[headerRow.modelData] ? root.service.headers[headerRow.modelData] : "case"
-                  foreground: root.popupText
-                  fontFamily: Style.font.family
-                  onChanged: function(v) { root.saveHeader(headerRow.modelData, v) }
-                }
-              }
-            }
-
-            PanelSeparator { foreground: root.popupText }
-
-            SectionHeader {
               icon: "󰏤"
               text: strings.t("setup.rest_board")
             }
@@ -2408,71 +2343,6 @@ Panel {
               font.family: Style.font.family
               font.pixelSize: Style.font.caption
               text: strings.t("setup.rest_note")
-            }
-
-            PanelSeparator { foreground: root.popupText }
-
-            SectionHeader {
-              icon: "󰖔"
-              text: strings.t("setup.ambient")
-            }
-            Item {
-              width: parent.width
-              height: Math.max(nightLabel.implicitHeight, nightSwitch.implicitHeight)
-              Text {
-                id: nightLabel
-                anchors.left: parent.left
-                anchors.verticalCenter: parent.verticalCenter
-                textFormat: Text.PlainText
-                color: root.popupText
-                font.family: Style.font.family
-                font.pixelSize: Style.font.bodySmall
-                text: strings.t("setup.night_dim").arg(Commons.I18n.formatNumber(root.settings.nightBrightness !== undefined ? root.settings.nightBrightness : 25))
-              }
-              ToggleSwitch {
-                id: nightSwitch
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                checked: Boolean(root.settings.nightDim)
-                onToggled: root.saveSettings({ nightDim: !checked })
-              }
-            }
-            PanelSlider {
-              visible: Boolean(root.settings.nightDim)
-              width: parent.width
-              height: Style.space(24)
-              bar: root.bar
-              trackColor: root.sliderTrackColor
-              fillColor: root.popupText
-              knobColor: root.popupText
-              minimum: 5
-              maximum: 100
-              step: 5
-              integer: true
-              value: root.settings.nightBrightness !== undefined ? root.settings.nightBrightness : 25
-              onReleased: function(v) { root.saveSettings({ nightBrightness: Math.round(v) }) }
-            }
-
-            Item {
-              width: parent.width
-              height: Math.max(mediaLabel.implicitHeight, mediaSwitch.implicitHeight)
-              Text {
-                id: mediaLabel
-                anchors.left: parent.left
-                anchors.verticalCenter: parent.verticalCenter
-                textFormat: Text.PlainText
-                color: root.popupText
-                font.family: Style.font.family
-                font.pixelSize: Style.font.bodySmall
-                text: strings.t("setup.media_dim")
-              }
-              ToggleSwitch {
-                id: mediaSwitch
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                checked: Boolean(root.settings.mediaDim)
-                onToggled: root.saveSettings({ mediaDim: !checked })
-              }
             }
 
             PanelSeparator { foreground: root.popupText; visible: root.cc.auth === "ok" }

@@ -81,7 +81,7 @@ Times are for the agent doing the work, verification included.
    → verify: a test with the Silent curves gives level 1.0 at 70 % intake duty; live, the `gpu-curve` level reads
    1.0 when the junction temperature is at the curve's top point (by test input, not by heating the card).
 
-### 3. Cuts and the pause rule (about 1.5 h)
+### 3. Cuts and the pause rule (about 1.5 h) — done
 
 1. C1: delete `HEADERS` routing (`route_headers`, the second render, Setup → HEADERS, the `headers` setting).
    JRAINBOW1 keeps the case colour.
