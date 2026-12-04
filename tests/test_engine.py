@@ -148,7 +148,8 @@ class Config(unittest.TestCase):
         fans = [{"label": f"F{i}", "rpm": 900, "duty": 40} for i in range(1, 7)]
         for _ in range(9):
             out = engine.fan_status(fans, chains, {"cpu": 56.0, "gpu": 40.0}, counts)
-        self.assertEqual(out[2], dict(fans[2], profile="Intake", target=70, lagging=False, shared_with=[]))
+        self.assertEqual(out[2], dict(fans[2], profile="Intake", target=70, lagging=False, shared_with=[],
+                                      graphs=chains["fan3"]["graphs"], offset=None))
         out = engine.fan_status(fans, chains, {"cpu": 56.0, "gpu": 40.0}, counts)
         self.assertEqual([f["lagging"] for f in out], [True, True, True, True, True, True])
         self.assertEqual(out[3]["shared_with"], ["F5", "F6"])
@@ -189,6 +190,13 @@ class Discovery(unittest.TestCase):
     def test_missing_hwmon_reads_as_none(self):
         s = engine.sensors()
         self.assertEqual((s["cpu"], s["gpu"], s["intake_pwm"], s["fans"]), (None, None, None, []))
+
+    def test_gpu_fan_is_read_beside_the_board_fans(self):
+        self.assertIsNone(engine.sensors()["gpu_fan"])
+        put(self.root, "class/hwmon/hwmon2/name", "amdgpu\n")
+        put(self.root, "class/hwmon/hwmon2/fan1_input", "1054\n")
+        put(self.root, "class/hwmon/hwmon2/pwm1", "63\n")
+        self.assertEqual(engine.sensors()["gpu_fan"], {"label": "GPU Fan", "rpm": 1054, "duty": 25})
 
     def test_board_found_by_usb_id_and_its_usb_node(self):
         usb = "devices/pci0000:00/usb6/6-6"

@@ -149,12 +149,15 @@ def sensors():
         fans.append({"label": read(f"{n}/fan{i}_label") or f"Fan {i}",
                      "rpm": read_int(f"{n}/fan{i}_input"),
                      "duty": None if pwm is None else round(pwm * 100 / 255)})
+    gpu_pwm = read_int(f"{a}/pwm1") if a else None   # the card's firmware curve drives it; read-only here
+    gpu_fan = None if not a else {"label": "GPU Fan", "rpm": read_int(f"{a}/fan1_input"),
+                                  "duty": None if gpu_pwm is None else round(gpu_pwm * 100 / 255)}
     return {"cpu": None if cpu is None else cpu / 1000,
             "gpu": None if gpu is None else gpu / 1000,
             "intake_pwm": read_int(f"{n}/pwm3") if n else None,
             "gpu_load": read_int(f"{a}/device/gpu_busy_percent") if a else None,
             "cpu_stat": None if stat is None else (stat[3] + stat[4], sum(stat)),  # (idle + iowait, total)
-            "fans": fans}
+            "fans": fans, "gpu_fan": gpu_fan}
 
 
 def cpu_load(prev, cur):
@@ -279,7 +282,8 @@ def fan_status(fans, chains, temps, counts):
         counts[f["label"]] = counts.get(f["label"], 0) + 1 if off else 0
         out.append(dict(f, profile=chain["profile"] if chain else "", target=None if target is None else round(target),
                         lagging=counts[f["label"]] >= LAG_TICKS,
-                        shared_with=[labels.get(o, o) for o in chain["shared_with"]] if chain else []))
+                        shared_with=[labels.get(o, o) for o in chain["shared_with"]] if chain else [],
+                        graphs=chain["graphs"] if chain else [], offset=chain["offset"] if chain else None))
     return out
 
 
@@ -1175,6 +1179,7 @@ def run(board, gpu_led):
                       "cpu_load": None if s["cpu_load"] is None else round(s["cpu_load"]), "gpu_load": s["gpu_load"],
                       "fans": [dict(f, stalled=f["label"] in stopped)
                                for f in fan_status(s["fans"], chains, {"cpu": s["cpu"], "gpu": s["gpu"]}, lag_counts)],
+                      "gpu_fan": s["gpu_fan"],
                       "case": hexcolour(rgb), "gpu_led": hexcolour(gpu_rgb),
                       "x": round(x, 3), "gpu_x": round(gx, 3), "enabled": cfg["enabled"],
                       "dark": dark, "screens_off": dpms.dark, "lights_off": cfg["lightsOff"],

@@ -29,6 +29,11 @@ I²C) from one stdlib-only Python script; no OpenRGB server.
 - A fan that reads 0 rpm for 3 s while CoolerControl drives it (CPU fan, pump, or
   the six-fan splitter, which reports one rpm for all six) turns the bar icon into
   a warning and is badged "NOT SPINNING" in the panel's fan list.
+- A wide fan view (`Fans` in the panel header, or `e`): one card per fan with its duty,
+  rpm over the last minute, the CoolerControl profile driving it and the duty that
+  profile's curves ask for, the fans sharing it, and the curves themselves with a dot
+  where each sensor reads now. A fan more than 10 points off its curve for 10 s is
+  marked. The GPU fan follows the card's own firmware curve and is shown read-only.
 - The keyboard panel (`omarchy-shell caio.thermal-rgb toggle`) opens on a header
   with the live CPU/GPU temperatures and loads and the pause switch, over three tabs
   (`Overview` / `Compose` / `Setup`): a 60 s CPU/GPU thermal sparkline,
@@ -90,10 +95,11 @@ mystic-sync units) at the same time: they would fight over the colours.
 ## Usage
 
 - Left click: open the panel. Middle click: lights off/on.
-- In the panel: `1`, `2`, `3` or Left/Right (`h`/`l`) switch tabs, Up/Down (`j`/`k`) scroll, Esc closes.
+- In the panel: `1`, `2`, `3` or Left/Right (`h`/`l`) switch tabs, Up/Down (`j`/`k`) scroll, `e` opens and
+  closes the wide fan view, Esc closes.
 - IPC, for keybinds and scripts (`omarchy-shell caio.thermal-rgb <method>`):
   `open`, `close`, `toggle`, `pause`, `resume`, `togglePause`, `lightsOff`
-  (toggles), and `status` (JSON: temperatures, loads, LED colours, health).
+  (toggles), and `status` (JSON: temperatures, loads, LED colours, health, fans).
   For example, in `~/.config/hypr/bindings.lua` (pick a free chord; `omarchy menu keybindings --print` lists the taken ones):
   `o.bind("SUPER + CTRL + L", "Pause Thermal RGB", "omarchy-shell caio.thermal-rgb togglePause")`
 
@@ -181,6 +187,11 @@ qmllint -I /tmp/qs-import Panel.qml Service.qml
 qmllint's remaining warnings are `Style.font.*`, `Style.bar`, `Commons.Color.popups`
 and `bar.*` "not found on type QObject": Omarchy declares those as plain `QtObject`s,
 and its own plugins get the same warnings.
+
+qmllint stops checking a file, without a message, at the first function nested in a
+handler (an `onPaint` with a helper `function`, or a `forEach(function …)`), and passes
+everything after it. Keep loops and helpers at component level, and check that a
+mistake planted at the end of the file is reported.
 
 CI (`.github/workflows/tests.yml`) runs the unit tests.
 

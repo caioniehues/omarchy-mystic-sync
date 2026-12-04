@@ -83,6 +83,24 @@ Panel {
   readonly property var matchedColors: ["#ff0000", "#00ff00", "#0000ff", "#5a00ff", "#b400ff", "#ff00ff"]
   readonly property int maxCustomPalettes: 12
 
+  // The wide view: one card per fan instead of the tabs, remembered across restarts (the cooler-control fork's Expand).
+  readonly property bool expanded: setting("expanded", false) === true
+  function setExpanded(on) { root.saveSettings({ expanded: on ? true : undefined }) }
+  readonly property var cardFans: service ? service.fans.concat(service.gpuFan ? [service.gpuFan] : []) : []
+  // The cards repeat over the fans' labels, which change only when a fan comes or goes: the fan objects are new
+  // every second, and a Repeater over them would rebuild every card, restarting its fill-in.
+  property var cardKeys: []
+  onCardFansChanged: {
+    const keys = cardFans.map(function(f) { return f.label })
+    if (keys.join("\u0001") !== cardKeys.join("\u0001")) cardKeys = keys
+  }
+  function fanByLabel(label) {
+    for (const f of cardFans) if (f.label === label) return f
+    return null
+  }
+  readonly property real cardGap: Style.space(8)
+  readonly property real cardWidth: (scrollArea.availableWidth - 2 * cardGap) / 3
+
   // ---- colour math (mirrors engine.py: rgb, hsv, oklch) ----
   function hex(r, g, b) {
     return "#" + [r, g, b].map(function(v) { return ("0" + Math.max(0, Math.min(255, Math.round(v))).toString(16)).slice(-2) }).join("")
@@ -309,6 +327,11 @@ Panel {
     if (opened) keyCatcher.forceActiveFocus()
   }
 
+  onExpandedChanged: {
+    scrollArea.ScrollBar.vertical.position = 0
+    if (opened) keyCatcher.forceActiveFocus()
+  }
+
   Connections {
     target: root.service
     function onHistoryChanged() {
@@ -387,6 +410,233 @@ Panel {
     }
   }
 
+  // A fan's CoolerControl curves, duty against 20-100 °C, after the fork's CurveGraph: a CPU-driven curve in the
+  // text colour and a GPU-driven one in the warning colour, as in TEMPERATURE, each with a dot where its sensor is now.
+  component CurveChart: Canvas {
+    id: chart
+    property var graphs: []
+    property var offset: null
+    property real grow: 1
+    readonly property real lo: 20
+    readonly property real hi: 100
+    function px(t) { return (Math.max(lo, Math.min(hi, t)) - lo) / (hi - lo) * width }
+    function py(d) { return height - 2 - Math.max(0, Math.min(100, d)) / 100 * (height - 4) }
+    function interp(points, t) {   // engine.py interp: linear, clamped at both ends
+      if (t <= points[0][0]) return points[0][1]
+      for (let i = 1; i < points.length; i++)
+        if (t <= points[i][0]) {
+          const a = points[i - 1], b = points[i]
+          return b[0] > a[0] ? a[1] + (b[1] - a[1]) * (t - a[0]) / (b[0] - a[0]) : b[1]
+        }
+      return points[points.length - 1][1]
+    }
+    function temp(source) {
+      if (!root.service) return null
+      return source === "cpu" ? root.service.cpu : source === "gpu" ? root.service.gpu : null
+    }
+    onGraphsChanged: requestPaint()
+    onGrowChanged: requestPaint()
+    onWidthChanged: requestPaint()
+    onPaint: {
+      const ctx = getContext("2d")
+      ctx.clearRect(0, 0, width, height)
+      ctx.fillStyle = Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.06)
+      ctx.fillRect(0, 0, width, height)
+      ctx.strokeStyle = Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.14)
+      ctx.lineWidth = 1
+      for (const d of [25, 50, 75]) {
+        const y = Math.round(chart.py(d)) + 0.5
+        ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(chart.width, y); ctx.stroke()
+      }
+      for (const g of chart.graphs) {
+        const col = g.source === "gpu" ? Commons.Color.warning : root.popupText
+        const pts = g.points
+        ctx.strokeStyle = col
+        ctx.lineWidth = 1.6
+        ctx.beginPath()
+        ctx.moveTo(0, chart.py(pts[0][1]))
+        for (const p of pts) ctx.lineTo(chart.px(p[0]), chart.py(p[1]))
+        ctx.lineTo(chart.width, chart.py(pts[pts.length - 1][1]))
+        ctx.stroke()
+        const t = chart.temp(g.source)
+        if (t === null || t === undefined) continue
+        const x = Math.round(chart.px(t)) + 0.5
+        ctx.strokeStyle = Qt.rgba(col.r, col.g, col.b, 0.45)
+        ctx.lineWidth = 1
+        ctx.setLineDash([3, 3])
+        ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, chart.height); ctx.stroke()
+        ctx.setLineDash([])
+        ctx.fillStyle = col
+        ctx.beginPath()
+        ctx.arc(x, chart.py(chart.interp(pts, t) * chart.grow), Style.space(3), 0, Math.PI * 2)
+        ctx.fill()
+      }
+    }
+    Text {
+      anchors.left: parent.left
+      anchors.top: parent.top
+      anchors.margins: Style.space(3)
+      textFormat: Text.PlainText
+      color: Qt.darker(root.popupText, 1.6)
+      font.family: Style.font.family
+      font.pixelSize: Style.font.caption
+      text: strings.t("cards.axis")
+    }
+    Text {   // an overlay's offset, which the drawn curves don't include
+      visible: chart.offset !== null && chart.offset !== undefined
+      anchors.right: parent.right
+      anchors.top: parent.top
+      anchors.margins: Style.space(3)
+      textFormat: Text.PlainText
+      color: root.popupText
+      font.family: Style.font.family
+      font.pixelSize: Style.font.caption
+      font.bold: true
+      text: !visible ? "" : chart.offset.length === 1
+        ? strings.t("cards.offset").arg(Commons.I18n.formatNumber(chart.offset[0][1]))
+        : strings.t("cards.offset_curve")
+    }
+  }
+
+  // One fan in the wide view, after the fork's FanCard: duty, rpm and what CoolerControl drives it by, its rpm over the
+  // last minute, and its curves.
+  component FanCard: Rectangle {
+    id: card
+    required property string modelData
+    readonly property var fan: root.fanByLabel(modelData) || ({ label: modelData, rpm: null, duty: null })
+    readonly property bool firmware: fan.graphs === undefined   // the GPU fan follows the card's own curve
+    readonly property var history: root.service && root.service.rpmHistory[modelData] ? root.service.rpmHistory[modelData] : []
+    readonly property color dim: Qt.darker(root.popupText, 1.4)
+    // Fills from 0 each time the panel opens, as battle-station's rings do.
+    property real grow: root.opened ? 1 : 0
+    Behavior on grow { NumberAnimation { duration: Style.duration(400); easing.type: Easing.OutCubic } }
+    onHistoryChanged: rpmLine.requestPaint()
+    width: root.cardWidth
+    height: cardBody.implicitHeight + Style.space(20)
+    radius: Style.cornerRadius
+    color: Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.04)
+    border.width: 1
+    border.color: fan.stalled ? button.activeColor
+      : fan.lagging ? Commons.Color.warning : Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.15)
+
+    Column {
+      id: cardBody
+      x: Style.space(10)
+      y: Style.space(10)
+      width: parent.width - Style.space(20)
+      spacing: Style.space(6)
+
+      Item {
+        width: parent.width
+        height: Math.max(nameText.implicitHeight, dutyText.implicitHeight)
+        Text {
+          id: nameText
+          anchors.left: parent.left
+          anchors.verticalCenter: parent.verticalCenter
+          width: parent.width - dutyText.implicitWidth - Style.space(6)
+          elide: Text.ElideRight
+          textFormat: Text.PlainText
+          color: root.popupText
+          font.family: Style.font.family
+          font.pixelSize: Style.font.bodySmall
+          font.bold: true
+          text: card.fan.label
+        }
+        Text {
+          id: dutyText
+          anchors.right: parent.right
+          anchors.verticalCenter: parent.verticalCenter
+          textFormat: Text.PlainText
+          color: root.popupText
+          font.family: Style.font.family
+          font.pixelSize: Style.font.subtitle
+          font.bold: true
+          text: card.fan.duty === null ? "--"
+            : strings.t("popup.percent").arg(Commons.I18n.formatNumber(Math.round(card.fan.duty * card.grow)))
+        }
+      }
+
+      Rectangle {
+        width: parent.width
+        height: Style.space(3)
+        radius: height / 2
+        color: root.subtleFill
+        Rectangle {
+          height: parent.height
+          radius: parent.radius
+          width: parent.width * Math.max(0, Math.min(1, (card.fan.duty === null ? 0 : card.fan.duty) / 100)) * card.grow
+          color: card.fan.stalled ? button.activeColor : root.popupText
+        }
+      }
+
+      Text {
+        width: parent.width
+        elide: Text.ElideRight
+        textFormat: Text.PlainText
+        color: card.dim
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+        readonly property string rpm: Commons.I18n.formatNumber(card.fan.rpm === null ? 0 : card.fan.rpm)
+        text: card.fan.target === undefined || card.fan.target === null ? strings.t("cards.rpm").arg(rpm)
+          : strings.t("cards.rpm_target").arg(rpm).arg(Commons.I18n.formatNumber(card.fan.target))
+      }
+
+      Text {
+        width: parent.width
+        wrapMode: Text.WordWrap
+        textFormat: Text.PlainText
+        color: card.fan.stalled ? button.activeColor : card.fan.lagging ? Commons.Color.warning : card.dim
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+        font.bold: card.fan.stalled === true || card.fan.lagging === true
+        text: card.fan.stalled ? strings.t("popup.fan.stalled")
+          : card.fan.lagging ? strings.t("cards.lagging")
+          : card.firmware ? strings.t("cards.firmware") : card.fan.profile
+      }
+
+      Text {
+        visible: !card.firmware && card.fan.shared_with.length > 0
+        width: parent.width
+        wrapMode: Text.WordWrap
+        textFormat: Text.PlainText
+        color: card.dim
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+        text: visible ? strings.t("cards.shared").arg(card.fan.shared_with.join(", ")) : ""
+      }
+
+      Canvas {                 // rpm over the last minute, scaled to its own peak
+        id: rpmLine
+        width: parent.width
+        height: Style.space(30)
+        onPaint: {
+          const ctx = getContext("2d")
+          ctx.clearRect(0, 0, width, height)
+          const h = card.history
+          if (h.length < 2) return
+          const top = Math.max(500, Math.max.apply(null, h) * 1.15)
+          ctx.strokeStyle = Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.7)
+          ctx.lineWidth = 1.4
+          ctx.beginPath()
+          for (let i = 0; i < h.length; i++) {
+            const x = i / (h.length - 1) * width, y = height - 1 - h[i] / top * (height - 2)
+            if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y)
+          }
+          ctx.stroke()
+        }
+      }
+
+      CurveChart {
+        visible: !card.firmware
+        width: parent.width
+        height: Style.space(84)
+        graphs: card.fan.graphs || []
+        offset: card.fan.offset === undefined ? null : card.fan.offset
+        grow: card.grow
+      }
+    }
+  }
+
   Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
   Commons.ShellIpc {
@@ -403,7 +653,8 @@ Panel {
     function status(): string {
       const s = root.service ? root.service.status : {}
       return JSON.stringify({ enabled: s.enabled, cpu: s.cpu, gpu: s.gpu, cpu_load: s.cpu_load, gpu_load: s.gpu_load,
-                              case: s.case, gpu_led: s.gpu_led, lights_off: s.lights_off, health: s.health })
+                              case: s.case, gpu_led: s.gpu_led, lights_off: s.lights_off, health: s.health,
+                              fans: s.fans, gpu_fan: s.gpu_fan })
     }
   }
 
@@ -457,7 +708,7 @@ Panel {
     bar: root.bar
     open: root.opened
     focusTarget: keyCatcher
-    contentWidth: panel.fittedContentWidth(Style.space(360))
+    contentWidth: panel.fittedContentWidth(Style.space(root.expanded ? 760 : 360))
     // One frame for every tab, tall enough for all of Overview, so switching tabs doesn't resize the card;
     // Compose and Setup scroll under the tabs.
     contentHeight: panel.cappedContentHeight(Style.space(680))
@@ -468,14 +719,17 @@ Panel {
       onCloseRequested: root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
       // 1-3 pick a tab; Left/Right (h/l) step through them, as they move along a row in the shell's other panels;
-      // Up/Down (j/k) scroll the tab.
+      // Up/Down (j/k) scroll the tab; e opens and closes the wide fan view, where 1-3 go back to a tab.
       onTextKey: function(text) {
+        if (text === "e") { root.setExpanded(!root.expanded); return }
         const option = tabGroup.options[Number(text) - 1]
-        if (option) root.activeTab = option.value
+        if (!option) return
+        root.activeTab = option.value
+        if (root.expanded) root.setExpanded(false)
       }
       onMoveRequested: function(dx, dy) {
         const n = tabGroup.options.length
-        if (dx !== 0) root.activeTab = tabGroup.options[(tabGroup.selectedOptionIndex() + dx + n) % n].value
+        if (dx !== 0 && !root.expanded) root.activeTab = tabGroup.options[(tabGroup.selectedOptionIndex() + dx + n) % n].value
         const scroll = scrollArea.ScrollBar.vertical
         if (dy !== 0) scroll.position = Math.max(0, Math.min(1 - scroll.size, scroll.position + dy * 0.1))
       }
@@ -506,11 +760,23 @@ Panel {
             }
           }
           trailingControl: Component {
-            ToggleSwitch {
-              visible: root.service !== null && root.service.engineRunning
-              checked: root.service !== null && !root.service.paused
-              foreground: root.popupText
-              onToggled: root.saveSettings({ enabled: !checked })
+            Row {
+              spacing: Style.space(8)
+              Button {
+                anchors.verticalCenter: parent.verticalCenter
+                text: root.expanded ? strings.t("cards.collapse") : strings.t("cards.expand")
+                iconText: root.expanded ? "󰡌" : "󰡎"
+                bordered: true
+                foreground: root.popupText
+                onClicked: root.setExpanded(!root.expanded)
+              }
+              ToggleSwitch {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: root.service !== null && root.service.engineRunning
+                checked: root.service !== null && !root.service.paused
+                foreground: root.popupText
+                onToggled: root.saveSettings({ enabled: !checked })
+              }
             }
           }
         }
@@ -531,6 +797,7 @@ Panel {
         // Top navigation tabs: Overview / Compose / Setup
         ButtonGroup {
           id: tabGroup
+          visible: !root.expanded
           width: parent.width
           options: [
             { value: "overview", label: strings.t("tab.overview"), icon: "󰊚" },
@@ -554,7 +821,7 @@ Panel {
         color: Qt.darker(root.popupText, 1.8)
         font.family: Style.font.family
         font.pixelSize: Style.font.caption
-        text: strings.t("panel.keys")
+        text: strings.t(root.expanded ? "panel.keys_wide" : "panel.keys")
       }
 
       ScrollView {
@@ -573,11 +840,21 @@ Panel {
           width: scrollArea.availableWidth
           spacing: Style.space(8)
 
+          Flow {                 // the wide view
+            visible: root.expanded
+            width: parent.width
+            spacing: root.cardGap
+            Repeater {
+              model: root.cardKeys
+              FanCard {}
+            }
+          }
+
           // ================================================================
           // TAB 1: OVERVIEW
           // ================================================================
           Column {
-            visible: root.activeTab === "overview"
+            visible: !root.expanded && root.activeTab === "overview"
             width: parent.width
             spacing: Style.space(8)
 
@@ -620,12 +897,12 @@ Panel {
                 ctx.strokeStyle = Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.14)
                 ctx.lineWidth = 1
                 var lo = 30, hi = 100
-                ;[60, 80].forEach(function(t) {
-                  var y = height - ((t - lo) / (hi - lo)) * height
+                for (const t of [60, 80]) {
+                  const y = height - ((t - lo) / (hi - lo)) * height
                   ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(width, y); ctx.stroke()
-                })
+                }
                 if (!hist || hist.length < 2) return
-                function drawLine(idx, col) {
+                for (const [idx, col] of [[0, root.popupText], [1, Commons.Color.warning]]) {
                   ctx.strokeStyle = col
                   ctx.lineWidth = 1.6
                   ctx.beginPath()
@@ -639,8 +916,6 @@ Panel {
                   }
                   ctx.stroke()
                 }
-                drawLine(0, root.popupText)
-                drawLine(1, Commons.Color.warning)
               }
             }
 
@@ -851,7 +1126,8 @@ Panel {
                     anchors.top: parent.top
                     anchors.bottom: parent.bottom
                     radius: 2
-                    width: parent.width * Math.max(0, Math.min(1, (modelData.duty === null ? 0 : modelData.duty) / 100))
+                    width: parent.width * Math.max(0, Math.min(1, (fanRow.modelData.duty === null ? 0 : fanRow.modelData.duty) / 100))
+                      * (root.opened ? 1 : 0)
                     color: root.subtleFill
                     Behavior on width { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
                   }
@@ -865,9 +1141,9 @@ Panel {
                     font.family: Style.font.family
                     font.pixelSize: Style.font.bodySmall
                     text: strings.t("popup.fan")
-                      .arg(modelData.label)
-                      .arg(Commons.I18n.formatNumber(modelData.rpm === null ? 0 : modelData.rpm))
-                      .arg(Commons.I18n.formatNumber(modelData.duty === null ? 0 : modelData.duty))
+                      .arg(fanRow.modelData.label)
+                      .arg(Commons.I18n.formatNumber(fanRow.modelData.rpm === null ? 0 : fanRow.modelData.rpm))
+                      .arg(Commons.I18n.formatNumber(fanRow.modelData.duty === null ? 0 : fanRow.modelData.duty))
                   }
                   Rectangle {          // badged in its row, as storage-drives badges a drive
                     visible: fanRow.modelData.stalled === true
@@ -940,7 +1216,7 @@ Panel {
           // ================================================================
           Column {
             id: composer
-            visible: root.activeTab === "compose"
+            visible: !root.expanded && root.activeTab === "compose"
             width: parent.width
             spacing: Style.space(8)
 
@@ -1374,7 +1650,7 @@ Panel {
           // TAB 3: SETUP (Sources, GPU Palette, Effects, Ambient Dim)
           // ================================================================
           Column {
-            visible: root.activeTab === "setup"
+            visible: !root.expanded && root.activeTab === "setup"
             width: parent.width
             spacing: Style.space(8)
 

@@ -21,6 +21,9 @@ Item {
   readonly property var cpuLoad: status.cpu_load !== undefined ? status.cpu_load : null
   readonly property var gpuLoad: status.gpu_load !== undefined ? status.gpu_load : null
   readonly property var fans: status.fans !== undefined ? status.fans : []
+  readonly property var gpuFan: status.gpu_fan ? status.gpu_fan : null
+  // Each fan's rpm over the last minute, by label, for the wide view's cards.
+  property var rpmHistory: ({})
   readonly property var history: status.history !== undefined ? status.history : []
   readonly property string caseColor: status.case !== undefined ? String(status.case) : ""
   readonly property string gpuColor: status.gpu_led !== undefined ? String(status.gpu_led) : ""
@@ -153,6 +156,10 @@ Item {
         }
       }
       status = next
+      const h = {}
+      for (const f of (next.fans || []).concat(next.gpu_fan ? [next.gpu_fan] : []))
+        h[f.label] = (rpmHistory[f.label] || []).concat([f.rpm === null ? 0 : f.rpm]).slice(-60)
+      rpmHistory = h
       engineRunning = true
       lastError = ""
     } catch (e) {
