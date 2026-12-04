@@ -21,17 +21,6 @@ Column {
   readonly property var points: widget.service ? widget.service.history[historyWindow] : []
   onHistoryWindowChanged: sparkline.requestPaint()
   property string sceneError: ""
-  // The FANS rows repeat over the fans' labels, which change only when a fan comes or goes: service.fans is a new array
-  // every second, and a Repeater over it would rebuild every row, so their duty bars would never animate.
-  readonly property var fans: widget.service ? widget.service.fans : []
-  property var fanLabels: []
-  function syncFanLabels() {
-    const labels = []
-    for (const f of fans) labels.push(f.label)
-    if (labels.join("\u0001") !== fanLabels.join("\u0001")) fanLabels = labels
-  }
-  onFansChanged: syncFanLabels()
-  Component.onCompleted: syncFanLabels()
   spacing: Style.space(8)
 
   SectionHeader {
@@ -378,12 +367,13 @@ Column {
   Column {
     width: parent.width
     spacing: Style.space(3)
-    Repeater {
-      model: tab.fanLabels
+    Repeater {   // over the cards' labels, which change only when a fan comes or goes, so the rows outlive each status line
+      model: tab.widget.cardKeys
       Item {
         id: fanRow
         required property string modelData
         readonly property var fan: tab.widget.fanByLabel(modelData) || ({ label: modelData, rpm: null, duty: null })
+        visible: !tab.widget.service || !tab.widget.service.gpuFan || modelData !== tab.widget.service.gpuFan.label
         width: parent.width
         height: fanText.implicitHeight + Style.space(4)
         Rectangle {

@@ -263,9 +263,10 @@ captures allowed; no CoolerControl writes needed. Test assertions may change for
    width animates.
    → verify: live capture; `qs log` clean.
    Built: counted with a temporary `console.log` in each row's `Component.onCompleted`, the panel open for about 7 s:
-   48 rows built before, 6 after. Captures of Overview, Compose, Setup and the wide view after a shell restart, and
-   `qs log` had no Thermal RGB warning. Seen on the way, not changed: Compose's "Use" button (seen range) is cut
-   off at the right edge, and the header meta still ends in "GPU …" (L7).
+   48 rows built before, 7 after (the rows reuse Panel's `cardKeys` and hide the GPU fan's). Captures of Overview,
+   Compose, Setup and the wide view after a shell restart, and `qs log` had no Thermal RGB warning. Seen on the way,
+   not changed: Compose's "Use" button (seen range) is cut off at the right edge, and the header meta still ends in
+   "GPU …" (L7).
 
 ## Checks for every phase
 
