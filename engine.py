@@ -1232,10 +1232,10 @@ def gamma_scale(rgb, brightness):
     return tuple(0 if c == 0 else max(1, round(c * scale)) for c in rgb)
 
 
-def gpu_output(gpu_rgb, brightness, dark, preview):
-    """The GPU LED's colour this tick; the chip dims it with its own brightness register. preview is ("case"|"gpu"|"both",
-    rgb), a sweep's (led, rgb, level), or None."""
-    if dark or brightness <= 0:
+def gpu_output(gpu_rgb, dark, preview):
+    """The GPU LED's colour this tick (dark covers brightness 0; the chip dims it with its own brightness register).
+    preview is ("case"|"gpu"|"both", rgb), a sweep's (led, rgb, level), or None."""
+    if dark:
         return (0, 0, 0)
     return tuple(preview[1]) if preview and preview[0] in ("gpu", "both") else tuple(gpu_rgb)
 
@@ -1807,7 +1807,7 @@ def run(board, gpu_led):
             preview = None
             active_preview = None
 
-        glow_rgb = gpu_output(gpu_rgb, cfg["brightness"], dark, active_preview)
+        glow_rgb = gpu_output(gpu_rgb, dark, active_preview)
         slots = render_case_slots(cfg["effect"], rgb, x, cfg["brightness"], dark, active_preview)
         board.look = (BOARD_RESTS[cfg["restBoard"]], theme_stops[0][1] if cfg["restBoard"] in COLOURED_RESTS else None)
         gpu_led.look = cfg["restGpu"]  # also what main() leaves them on when the engine stops

@@ -252,9 +252,10 @@ captures allowed; no CoolerControl writes needed. Test assertions may change for
    tests. S12: one read of `modes.json` gives the active Mode and the list.
    → verify: tests, ruff (no new findings), the engine's status line unchanged in shape.
    Built: `outputs()` is `gpu_output()`; `frame()`'s test now checks `frame_slots`, the one the engine sends, and the
-   1-step test drives `show_slots`. `cc_modes()` replaces `mode_list` and `active_mode`. engine.py is 27 lines
-   shorter. Checked with `engine.run()` and both LEDs stubbed (`/tmp/trgb_status.py`), old and new side by side:
-   the same keys on the first and later status lines, the same Modes and active Mode.
+   1-step test drives `show_slots`; `gpu_output` drops `brightness`, which `dark` already covers. `cc_modes()`
+   replaces `mode_list` and `active_mode`. engine.py is 27 lines shorter. Checked with `engine.run()` and both LEDs
+   stubbed (`/tmp/trgb_status.py`), old and new side by side: the same keys on the first and later status lines,
+   the same Modes and active Mode.
 
 ### 17. Overview fan rows kept (about 10 min) — done
 

@@ -1119,19 +1119,17 @@ class CoolerControlRoles(unittest.TestCase):
 
 class Outputs(unittest.TestCase):
     def test_the_gpu_led_gets_its_own_colour(self):
-        self.assertEqual(engine.gpu_output((0, 0, 255), 100, False, None), (0, 0, 255))
+        self.assertEqual(engine.gpu_output((0, 0, 255), False, None), (0, 0, 255))
 
     def test_brightness_dark_and_preview(self):
         # Case LED uses gamma=2.2 scaling; GPU keeps full RGB and uses hardware register 0x3E
         self.assertEqual(engine.gamma_scale((255, 0, 0), 50), (55, 0, 0))
-        self.assertEqual(engine.gpu_output((0, 0, 255), 50, False, None), (0, 0, 255))
         self.assertEqual(engine.gamma_scale((255, 0, 0), 5), (1, 0, 0))  # dim non-zero channel preserved
-        self.assertEqual(engine.gpu_output((0, 0, 255), 100, True, ("gpu", (1, 2, 3))), (0, 0, 0))
-        self.assertEqual(engine.gpu_output((0, 0, 255), 0, False, None), (0, 0, 0))
-        self.assertEqual(engine.gpu_output((0, 0, 255), 100, False, ("gpu", (0, 255, 0))), (0, 255, 0))
-        self.assertEqual(engine.gpu_output((0, 0, 255), 100, False, ("both", (10, 20, 30))), (10, 20, 30))
-        self.assertEqual(engine.gpu_output((0, 0, 255), 100, False, ("case", (10, 20, 30))), (0, 0, 255))
-        self.assertEqual(engine.gpu_output((0, 0, 255), 100, False, ("gpu", (9, 9, 9), 0.5)), (9, 9, 9))   # a sweep
+        self.assertEqual(engine.gpu_output((0, 0, 255), True, ("gpu", (1, 2, 3))), (0, 0, 0))
+        self.assertEqual(engine.gpu_output((0, 0, 255), False, ("gpu", (0, 255, 0))), (0, 255, 0))
+        self.assertEqual(engine.gpu_output((0, 0, 255), False, ("both", (10, 20, 30))), (10, 20, 30))
+        self.assertEqual(engine.gpu_output((0, 0, 255), False, ("case", (10, 20, 30))), (0, 0, 255))
+        self.assertEqual(engine.gpu_output((0, 0, 255), False, ("gpu", (9, 9, 9), 0.5)), (9, 9, 9))   # a sweep
 
     def test_case_effects_render_240_slots(self):
         solid = engine.render_case_slots("solid", (255, 0, 0), 0.5, 100, False)
