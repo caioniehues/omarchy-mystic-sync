@@ -24,6 +24,7 @@
       "effect": "solid",
       "brightness": 100,
       "lightsOff": false,
+      "gameMode": "",
       "restBoard": "rainbow-wave",
       "restGpu": "rainbow",
       "scenes": {}

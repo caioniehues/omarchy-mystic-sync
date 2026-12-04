@@ -112,6 +112,43 @@ Column {
           checked: Boolean(view.widget.settings.presetPalette)
           onFlipped: function(to) { view.widget.saveSettings({ presetPalette: to }) }
         }
+
+        PanelSeparator { foreground: view.widget.popupText }
+
+        // The Mode for games: on while a window tagged game is open (Omarchy's games.lua), back 30 s after the last.
+        SectionHeader {
+          icon: "󰊗"
+          text: view.strings.t("fans.game")
+          value: view.widget.service && view.widget.service.gaming ? view.strings.t("fans.game_on") : ""
+        }
+        Flow {
+          width: parent.width
+          spacing: Style.space(4)
+          Button {
+            text: view.strings.t("fans.game_off")
+            bordered: true
+            foreground: view.widget.popupText
+            selected: !view.widget.settings.gameMode
+            onClicked: view.widget.saveSettings({ gameMode: undefined })
+          }
+          Repeater {
+            model: view.widget.service ? view.widget.service.modes : []
+            Button {
+              required property var modelData
+              text: modelData.name.replace("Thermal RGB · ", "")
+              bordered: true
+              foreground: view.widget.popupText
+              selected: view.widget.settings.gameMode === modelData.uid
+              onClicked: view.widget.saveSettings({ gameMode: modelData.uid })
+            }
+          }
+        }
+        PlainText {
+          width: parent.width
+          wrapMode: Text.WordWrap
+          color: Qt.darker(view.widget.popupText, 1.4)
+          text: view.strings.t("fans.game_note")
+        }
       }
 
       PanelSeparator { foreground: view.widget.popupText; visible: view.widget.cc.auth === "ok" }

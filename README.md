@@ -60,6 +60,14 @@ I²C) from one stdlib-only Python script; no OpenRGB server.
   bar shows a pin (󰐃) and names the hold in its tooltip. Restore undoes all of it:
   profiles, functions, sensors, assignments and Modes; its dialog says when the snapshot
   was taken and how many of each it deletes, and whether the active Mode is one of them.
+- Game mode: the fan view's GAME MODE names a CoolerControl Mode for games. While a
+  window Omarchy tags `game` is open (its `games.lua` rules: Steam and Proton games,
+  Minecraft, RetroArch), that Mode runs; 30 s after the last one closes, the Mode from
+  before comes back, unless another was picked in the meantime. The Mode to come back
+  to is kept in `~/.local/state/caio.thermal-rgb/game.json`, so an engine that stops
+  mid-game puts it back 30 s after it starts again. A window tagged later
+  (`hyprctl dispatch tagwindow +game`) counts from the next window that opens or
+  closes: Hyprland sends no event for tags.
 - Scenes: SCENES on Overview saves the case and GPU sources, both palettes, the effect
   and the brightness under a name (up to 8); a chip per scene applies it, outlined while
   it is the lighting now. `omarchy-shell caio.thermal-rgb scene <name>` and `nextScene`
@@ -188,12 +196,13 @@ In the widget's settings (stored in `shell.json` with the bar entry):
 | `restGpu` | the GPU LED then: `rainbow`, `runway`, `color-cycle`, `off` | `rainbow` |
 | `palettes` | custom palettes from the composer: name → `{"space": "oklch"\|"hsv"\|"rgb", "stops": [...]}` | `{}` |
 | `ranges` | low/high per reading, from the composer's Low/High fields: `cpu-temp`, `gpu-temp` (0–125 °C), `cpu-load`, `gpu-load` (0–100 %) | 40–90, 40–100, 0–100, 0–100 |
+| `gameMode` | the uid of the CoolerControl Mode for games, or `""` for none (fan view → GAME MODE) | `""` |
 | `scenes` | saved lighting: `{name: {caseSource, gpuSource, palette, gpuPalette, effect, brightness}}`, up to 8, names of up to 24 lowercase letters, digits and `-` (Overview → SCENES) | `{}` |
 | `presetPalette` | each Thermal RGB Mode remembers the case palette (fan view → FAN PRESETS, "Palette per preset") | `false` |
 | `presetPalettes` | the palette each Mode remembers: Mode name → palette name | `{}` |
 | `expanded` | the panel opens on the wide fan view (`e`) | `false` |
 
-`palettes`, `ranges`, `scenes`, `presetPalette`, `presetPalettes` and `expanded` are set from the panel, not the settings form.
+`palettes`, `ranges`, `scenes`, `gameMode`, `presetPalette`, `presetPalettes` and `expanded` are set from the panel, not the settings form.
 Keys this plugin no longer reads (`headers`, `nightDim`, `nightBrightness`, `mediaDim`) are ignored.
 Terms are defined in [GLOSSARY.md](GLOSSARY.md).
 Invalid settings fall back to the defaults and show as a warning in the popup.

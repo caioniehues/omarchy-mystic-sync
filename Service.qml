@@ -37,6 +37,10 @@ Item {
   property var palettes: ({})
   // The saved lighting scenes, as the engine took them (engine.py SCENE_KEYS): {name: {caseSource, ...}}.
   property var scenes: ({})
+  // CoolerControl's Modes, [{uid, name}], for the game mode picker (engine.py mode_list).
+  property var modes: []
+  // The game Mode is on: a window tagged game is open, or closed less than 30 s ago (engine.py game_job).
+  readonly property bool gaming: Boolean(status.game)
   function ccSend(msg) { if (engine.running) engine.write(JSON.stringify(msg) + "\n") }
   // Each fan's rpm over the last minute, by label, for the wide view's cards.
   property var rpmHistory: ({})
@@ -184,6 +188,7 @@ Item {
       if (next.curves !== undefined) curves = next.curves
       if (next.lists !== undefined) lists = next.lists
       if (next.scenes !== undefined) scenes = next.scenes
+      if (next.modes !== undefined) modes = next.modes
       history = History.add(history, next.cpu === undefined ? null : next.cpu, next.gpu === undefined ? null : next.gpu)
       status = next
       const h = {}

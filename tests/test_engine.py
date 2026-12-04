@@ -646,6 +646,21 @@ class Roles(unittest.TestCase):
         self.assertEqual(engine.draft_level(intake, same, None, "cpu-fans", temps, "intake"), None)
         self.assertEqual(engine.draft_level(intake, [same[0]], None, "fans", temps, "intake"), None)   # a curve short
 
+    def test_game_mode_starts_with_a_game_and_ends_thirty_seconds_after_the_last(self):
+        self.assertEqual(engine.game_job(True, False, 0, "loud"), "start")
+        self.assertEqual(engine.game_job(True, False, 0, ""), None)           # no Mode chosen
+        self.assertEqual(engine.game_job(True, True, 0, "loud"), None)        # on already
+        self.assertEqual(engine.game_job(False, True, engine.GAME_LINGER - 1, "loud"), None)
+        self.assertEqual(engine.game_job(False, True, engine.GAME_LINGER, "loud"), "end")
+        self.assertEqual(engine.game_job(False, True, engine.GAME_LINGER, ""), "end")   # cleared mid-game: still back
+
+    def test_the_mode_list_is_read_from_modes_json(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            json.dump({"modes": [{"uid": "m1", "name": "Quiet", "all_device_settings": {}}, "junk"]}, f)
+        self.addCleanup(os.unlink, f.name)
+        self.assertEqual(engine.mode_list(f.name), [{"uid": "m1", "name": "Quiet"}])
+        self.assertEqual(engine.mode_list(f.name + ".missing"), [])
+
     def test_the_active_mode_is_read_from_modes_json(self):
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
             json.dump({"modes": [{"uid": "m1", "name": "Quiet"}], "current_active_mode": "m1"}, f)
@@ -987,6 +1002,41 @@ class CoolerControlRoles(unittest.TestCase):
         self.run_jobs()
         self.assertEqual((self.cc.active, self.cc.assigned["fan1"], self.cc.assigned["fan4"]), ("m", "cooler", "exhaust"))
 
+    def modes(self):
+        quiet = dict(self.cc.assigned)
+        loud = dict(quiet, fan1="manual 100")
+        self.cc.modes = [{"uid": "quiet", "name": "Quiet", "settings": quiet}, {"uid": "loud", "name": "Loud", "settings": loud}]
+        self.cc.active = "quiet"
+
+    def test_a_game_switches_to_the_game_mode_and_back(self):
+        self.modes()
+        self.client.submit("game_start", "loud")
+        self.client.submit("game_start", "loud")   # another game window: already on
+        self.assertEqual((self.run_jobs()["error"], self.cc.active, self.cc.assigned["fan1"]), ("", "loud", "manual 100"))
+        self.client.submit("game_end")
+        self.run_jobs()
+        self.assertEqual((self.cc.active, self.cc.assigned["fan1"]), ("quiet", "cooler"))
+        self.assertFalse(os.path.exists(self.client.game_path))
+
+    def test_a_mode_picked_during_a_game_stays_after_it(self):
+        self.modes()
+        self.cc.modes.append({"uid": "mine", "name": "Mine", "settings": dict(self.cc.assigned, fan3="manual 70")})
+        self.client.submit("game_start", "loud")
+        self.run_jobs()
+        self.cc.active = "mine"   # picked in CoolerControl while the game runs
+        self.client.submit("game_end")
+        self.run_jobs()
+        self.assertEqual((self.cc.active, os.path.exists(self.client.game_path)), ("mine", False))
+
+    def test_a_game_leaves_held_fans_and_missing_modes_alone(self):
+        self.modes()
+        self.client.submit("game_start", "gone")
+        self.assertIn("gone", self.run_jobs()["error"])
+        self.client.submit("hold", "cpu", 60)
+        self.client.submit("game_start", "loud")
+        self.assertIn("release the held fans first", self.run_jobs()["error"])
+        self.assertEqual((self.cc.assigned["fan1"], os.path.exists(self.client.game_path)), ("manual 60", False))
+
     def test_the_cpu_cooler_is_never_held_below_its_curve(self):
         self.client.submit("hold", "cpu", 40, 55)
         self.assertIn("55 %", self.run_jobs()["error"])
@@ -1146,6 +1196,46 @@ class Screens(unittest.TestCase):
         self.assertTrue(select.select([dpms.fileno()], [], [], 1.0)[0])
         dpms.on_readable()
         self.assertIsNone(dpms.fileno())
+
+    def test_games_are_counted_as_windows_open_and_close(self):
+        runtime = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, runtime)
+        inst = os.path.join(runtime, "hypr", "live")
+        os.makedirs(inst)
+        clients = [[{"class": "kitty", "tags": ["terminal*"]}],
+                   [{"class": "kitty", "tags": ["terminal*"]}, {"class": "steam_proton", "tags": ["game*", "x"]}],
+                   [{"class": "foot", "tags": ["game"]}], []]   # hyprctl dispatch tagwindow +game: no star
+        cmd_srv, ev_srv = socket.socket(socket.AF_UNIX), socket.socket(socket.AF_UNIX)
+        for srv, name in ((cmd_srv, ".socket.sock"), (ev_srv, ".socket2.sock")):
+            srv.bind(os.path.join(inst, name))
+            srv.listen(8)
+            self.addCleanup(srv.close)
+
+        def serve_cmd():
+            while True:
+                conn, _ = cmd_srv.accept()
+                with conn:
+                    req = conn.recv(64)
+                    conn.sendall(json.dumps([] if b"monitors" in req else clients.pop(0)).encode())
+        events = []
+        threading.Thread(target=serve_cmd, daemon=True).start()
+        threading.Thread(target=lambda: events.append(ev_srv.accept()[0]), daemon=True).start()
+
+        hypr = engine.HyprDpms(runtime)
+        self.addCleanup(hypr.close)
+        self.assertTrue(hypr.ensure_connected(0.0))
+        self.assertEqual(hypr.games, 0)
+        for _ in range(50):
+            if events:
+                break
+            time.sleep(0.02)
+        import select
+        for event, games in ((b"openwindow>>55aa,1,steam_proton,Game\n", 1), (b"activewindow>>kitty,x\n", 1),
+                             (b"closewindow>>55aa\nopenwindow>>66bb,1,foot,Foot\n", 1), (b"closewindow>>66bb\n", 0)):
+            events[0].sendall(event)
+            self.assertTrue(select.select([hypr.fileno()], [], [], 1.0)[0])
+            hypr.on_readable()
+            self.assertEqual(hypr.games, games)
 
     def test_screensaver_detection(self):
         root = tempfile.mkdtemp()

@@ -184,7 +184,7 @@ Times are for the agent doing the work, verification included.
    Checked on the wire: `scene cool` then `scene work` moved slot 2 from the thermal teal to ice-fire's violet and
    back. The panel's frame is 830 px now, so Overview with a row of scenes fits without scrolling.
 
-### 11. Game mode (about 2.5 h)
+### 11. Game mode (about 2.5 h) — done
 
 1. A Game mode setting in the Fans view names a CoolerControl Mode (from `modes.json`), or none.
 2. `HyprDpms` also listens to `openwindow>>` and `closewindow>>`, and asks `j/clients` once per event whether any
@@ -195,6 +195,10 @@ Times are for the agent doing the work, verification included.
 4. A Mode change the user makes during a game wins: the engine doesn't switch back.
    → verify: tests with fake Hyprland events and a fake CoolerControl; live: open a window, tag it with
    `hyprctl dispatch tagwindow +game`, check the Mode switches, close it, check it returns after 30 s.
+   Built: Hyprland sends no event when a tag changes, so a window tagged by hand counts from the next open or close.
+   Checked live with a window Omarchy's rules tag at once (`foot --app-id steam_proton`): the Mode switched to
+   "CPU Silent · Case Performance" while it was open and came back 32 s after it closed; config.toml unchanged,
+   modes.json only records the switch in `previous_active_mode`.
 
 ## Checks for every phase
 

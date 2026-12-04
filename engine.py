@@ -39,6 +39,7 @@ COOLERCONTROL_API = "http://127.0.0.1:11987"
 CC_TOKEN = os.path.expanduser("~/.config/caio.thermal-rgb/coolercontrol-token")  # outside the plugin folder
 CC_STATE = os.path.expanduser("~/.local/state/caio.thermal-rgb")
 IDENTIFY_SECONDS = 4  # how long Identify runs a fan flat out
+GAME_LINGER = 30      # seconds the game Mode stays after the last game window closes
 # The board's headers by what they cool, as CoolerControl's profile generator names the kinds.
 ROLES = {"cpu": ("fan1", "fan2"), "intake": ("fan3",), "exhaust": ("fan4", "fan5", "fan6")}
 ROLE_KINDS = {"cpu": "CpuCooler", "intake": "CaseIntake", "exhaust": "CaseExhaust"}
@@ -111,6 +112,7 @@ DEFAULT_CONFIG = {
     "effect": "solid",
     "brightness": 100,
     "lightsOff": False,
+    "gameMode": "",   # the uid of the CoolerControl Mode for games, or none
     "palettes": {},
     "ranges": {k: list(v) for k, v in RANGES.items()},
     "scenes": {},
@@ -391,6 +393,24 @@ def load_cc(cpu_model, path=COOLERCONTROL_CONFIG, held=None):
         return {}, {}
 
 
+def mode_list(path=COOLERCONTROL_MODES):
+    """CoolerControl's Modes as [{"uid", "name"}], from modes.json, for the game mode picker; [] when unreadable."""
+    try:
+        with open(path) as f:
+            modes = json.load(f).get("modes", [])
+        return [{"uid": m["uid"], "name": m.get("name", "")} for m in modes if isinstance(m, dict) and "uid" in m]
+    except (OSError, ValueError, AttributeError, TypeError):
+        return []
+
+def game_job(gaming, started, idle_for, mode):
+    """What game mode does now: "start" while a game window is open, a Mode is chosen and it hasn't started; "end" once
+    it has and no game window was open for GAME_LINGER s; else None."""
+    if gaming and mode and not started:
+        return "start"
+    if started and not gaming and idle_for >= GAME_LINGER:
+        return "end"
+    return None
+
 def active_mode(path=COOLERCONTROL_MODES):
     """The name of CoolerControl's active Mode, from its world-readable modes.json, or ""."""
     try:
@@ -556,6 +576,7 @@ class CoolerControl:
         self.snapshot_path = os.path.join(state_dir, "cc-snapshot.json")
         self.identify_path = os.path.join(state_dir, "identify.json")
         self.hold_path = os.path.join(state_dir, "hold.json")
+        self.game_path = os.path.join(state_dir, "game.json")
         self.state = {"auth": "none", "busy": False, "error": "", "identify": "", "mode": "",
                       "snapshot": os.path.exists(self.snapshot_path), "snapshot_info": self.snapshot_info(),
                       "hold": {r: h["duty"] for r, h in self.held().items()}}
@@ -863,6 +884,28 @@ class CoolerControl:
         self.state = dict(self.state, identify="")
         self._recover()
 
+    def _game_start(self, uid):
+        """Switches to the game Mode, keeping the active one in game.json to come back to."""
+        if os.path.exists(self.game_path):
+            return
+        if self.held():
+            raise CCError("release the held fans first: game mode left the fans as they are")
+        if uid not in {m["uid"] for m in self.request("GET", "/modes")["modes"]}:
+            raise CCError("the game mode's Mode is gone: pick another in the fan view")
+        self.save(self.game_path, {"mode": self.active_uid(), "game": uid})
+        self.request("POST", f"/modes-active/{uid}")
+
+    def _game_end(self):
+        """Back to the Mode the game started on, unless another became active during the game: the user's change wins
+        (a hold or an Identify clears the active Mode, so it counts too)."""
+        if not os.path.exists(self.game_path):
+            return
+        with open(self.game_path) as f:
+            game = json.load(f)
+        if self.active_uid() == game["game"]:
+            self.reactivate(game["mode"])
+        os.unlink(self.game_path)
+
     def _recover(self):
         """Puts back the curve, and the Mode, of a fan an Identify left flat out (the engine stopped mid-way). A failure
         keeps identify.json, and the engine tries again every minute."""
@@ -1147,6 +1190,11 @@ def parse_config(msg):
             cfg["brightness"] = b
         else:
             errors.append("brightness must be 0-100")
+    if "gameMode" in msg:
+        if isinstance(msg["gameMode"], str) and len(msg["gameMode"]) <= 64:
+            cfg["gameMode"] = msg["gameMode"]
+        else:
+            errors.append("gameMode must be a Mode's uid")
     for key in ("enabled", "lightsOff"):
         if key in msg:
             if isinstance(msg[key], bool):
@@ -1251,6 +1299,15 @@ def screens_off(runtime=None):
     return bool(monitors) and not any(m.get("dpmsStatus", True) for m in monitors)
 
 
+def game_windows(runtime=None):
+    """How many windows carry Omarchy's game tag (games.lua; a window rule's tag reads "game*"); 0 when Hyprland can't
+    be asked."""
+    clients = _hypr_query(b"j/clients", runtime)
+    if not isinstance(clients, list):
+        return 0
+    return sum(1 for c in clients if isinstance(c, dict)
+               and "game" in (str(t).rstrip("*") for t in c.get("tags") or []))
+
 def screensaver_active():
     """True while Omarchy's screensaver runs (shell.json idle.screensaver)."""
     return running(SCREENSAVER_COMM)
@@ -1261,13 +1318,15 @@ def running(comm):
 
 
 class HyprDpms:
-    """Listens to Hyprland's event socket (.socket2.sock) for DPMS changes."""
+    """Listens to Hyprland's event socket (.socket2.sock) for DPMS changes, and for windows opening and closing: games
+    counts the windows tagged game."""
     RETRY = 5.0
     DPMS_EVENTS = (b"dpms>>", b"monitoradded>>", b"monitorremoved>>")
+    WINDOW_EVENTS = (b"openwindow>>", b"closewindow>>")
 
     def __init__(self, runtime=None):
         self.runtime = runtime
-        self.sock, self.buf, self.dark, self.retry_at = None, b"", False, 0.0
+        self.sock, self.buf, self.dark, self.retry_at, self.games = None, b"", False, 0.0, 0
 
     def fileno(self):
         return self.sock.fileno() if self.sock is not None else None
@@ -1298,11 +1357,11 @@ class HyprDpms:
                 s.connect(path)
                 s.setblocking(False)
                 self.sock, self.buf = s, b""
-                self.dark = screens_off(self.runtime)
+                self.dark, self.games = screens_off(self.runtime), game_windows(self.runtime)
                 return True
             except OSError:
                 s.close()
-        self.dark = screens_off(self.runtime)
+        self.dark, self.games = screens_off(self.runtime), game_windows(self.runtime)
         return False
 
     def on_readable(self):
@@ -1323,6 +1382,8 @@ class HyprDpms:
             self.buf = b""
         if any(line.startswith(self.DPMS_EVENTS) for line in lines):
             self.dark = screens_off(self.runtime)
+        if any(line.startswith(self.WINDOW_EVENTS) for line in lines):
+            self.games = game_windows(self.runtime)
 
 
 def i2c_bus(name, card):
@@ -1699,6 +1760,7 @@ def run(board, gpu_led):
     palettes_status = palettes_for_status(cfg, theme_stops)
     sent = {}   # the status line's rarely changing parts, as last sent
     alerts, alert_test_until = [], 0.0
+    game_started, game_seen = os.path.exists(cc.game_path), time.monotonic()   # mid-game at a crash: ends after 30 s
     seen, stall_counts, saver_on = {}, {}, False
     s, target, x, gpu_target, gx = None, 0.0, None, 0.0, None
     prev_stat, preview, preview_until, sweep = None, None, 0.0, None
@@ -1720,6 +1782,8 @@ def run(board, gpu_led):
         if now >= cc_at:   # at start, then again while CoolerControl is down or throttling; a refused token waits
             if os.path.exists(cc.identify_path):   # an Identify the last engine, or a failed recovery, left flat out
                 cc.submit("recover")
+            if not game_started and os.path.exists(cc.game_path):   # a game end that failed: try again
+                cc.submit("game_end")
             if cc_at == 0.0 or cc.state["auth"] in ("down", "throttled"):
                 cc.submit("check")
             cc_at = now + 60
@@ -1784,6 +1848,11 @@ def run(board, gpu_led):
             floors = {labels[fan]: rng[0] for fan in labels if (rng := chain_range(chains.get(fan)))}
             stopped = stalled(s["fans"], stall_counts, STALL_DUTY, floors)
             held = {fan: duty for role, duty in cc.state["hold"].items() for fan in ROLES[role]}
+            if dpms.games:
+                game_seen = now
+            if job := game_job(dpms.games > 0, game_started, now - game_seen, cfg["gameMode"]):
+                cc.submit("game_" + job, *([cfg["gameMode"]] if job == "start" else []))
+                game_started = job == "start"
             hot = overheated(s, hot_ticks, gpu_crit)
             alerts = alerts_now(hot, stopped, now < alert_test_until)
             if hot and held and cc.jobs.empty() and not cc.state["busy"]:
@@ -1804,7 +1873,7 @@ def run(board, gpu_led):
                       "spans": {src: rng for src in (*FAN_HEADERS, "gpu-curve") if (rng := fan_span(src, chains))},
                       "rest_board": cfg["restBoard"], "rest_gpu": cfg["restGpu"],
                       "palette": case_pal, "gpu_palette": cfg["gpuPalette"],
-                      "effect": cfg["effect"], "board_info": board.info, "alert": alerts,
+                      "effect": cfg["effect"], "board_info": board.info, "alert": alerts, "game": game_started,
                       "config_errors": config_errors, "reset_error": board.reset_error,
                       "health": {"fans": "ok" if s["fans"] else "missing",
                                  "stall": ", ".join(stopped) or "ok",
@@ -1814,7 +1883,7 @@ def run(board, gpu_led):
                                  "curves": "ok" if chains else "missing"},
                       # Only when they change; Service.qml keeps the last of each. lists goes once per start.
                       **only_changed({"lists": LISTS, "palettes": palettes_status, "roles": roles, "curves": curves,
-                                      "scenes": cfg["scenes"]}, sent)}
+                                      "scenes": cfg["scenes"], "modes": mode_list()}, sent)}
             try:
                 print(json.dumps(status, separators=(",", ":")), flush=True)
             except BrokenPipeError:
