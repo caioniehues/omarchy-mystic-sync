@@ -45,7 +45,8 @@ I²C) from one stdlib-only Python script; no OpenRGB server.
   an Overlay keeping its source), so the others keep theirs. The first edit saves every
   profile and fan assignment to `~/.local/state/caio.thermal-rgb/cc-snapshot.json`, and
   Restore (`r`) puts them back exactly and deletes the copies. Identify (`i`) runs one
-  fan flat out for 4 s, then gives it back its curve, also after an engine restart.
+  fan flat out for 4 s, then gives it back its curve and the active Mode, also after an
+  engine restart (a failed hand-back is retried every minute).
   While a curve is dragged, the LEDs that follow its role preview the colour it would
   light at the current temperatures.
 - Setup → FAN PRESETS switches CoolerControl's own Silent / Balanced / Performance
@@ -56,7 +57,8 @@ I²C) from one stdlib-only Python script; no OpenRGB server.
   down, always reaching 0/100 %, and temperature smoothing (an `Auto EMA` custom
   sensor); for exhaust also the pressure (how far it runs below intake). A setting other
   fans share is copied for the role. HOLD A SPEED pins a role at 20–100 % until
-  Release, kept across engine restarts. Restore undoes all of it: profiles, functions,
+  Release, kept across engine restarts; the last Release makes the Mode active again
+  that the hold cleared. Restore undoes all of it: profiles, functions,
   sensors, assignments and Modes.
 - The keyboard panel (`omarchy-shell caio.thermal-rgb toggle`) opens on a header
   with the live CPU/GPU temperatures and loads and the pause switch, over three tabs

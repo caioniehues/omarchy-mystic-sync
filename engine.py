@@ -562,8 +562,8 @@ class CoolerControl:
         self.state = dict(self.state, busy=True, error="")
         try:
             getattr(self, "_" + job)(*args)
-        except (CCError, ValueError, TypeError, KeyError, OSError) as e:
-            self.state = dict(self.state, error=str(e)[:200])
+        except Exception as e:  # noqa: BLE001 - the worker's boundary: one surprise (StopIteration, IncompleteRead) must not end it
+            self.state = dict(self.state, error=(str(e) or type(e).__name__)[:200])
         finally:
             self.state = dict(self.state, busy=False, snapshot=os.path.exists(self.snapshot_path))
 
@@ -627,6 +627,15 @@ class CoolerControl:
         settings = self.request("GET", f"/devices/{uid}/settings")["settings"]
         return uid, {s["channel_name"]: s["profile_uid"] for s in settings if "profile_uid" in s}
 
+    def active_uid(self):
+        """The active Mode's uid, or None. Read it before writing: coolercontrold clears it as soon as a header changes."""
+        return self.request("GET", "/modes-active").get("current_mode_uid")
+
+    def reactivate(self, uid):
+        """Makes a Mode active again after a write cleared it, if it still exists."""
+        if uid and uid in {m["uid"] for m in self.request("GET", "/modes")["modes"]}:
+            self.request("POST", f"/modes-active/{uid}")
+
     def save(self, path, data):
         os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
         with open(path + ".tmp", "w") as f:
@@ -657,8 +666,7 @@ class CoolerControl:
         if not ops:
             return
         fresh = self.snapshot(now)
-        # Read before writing: coolercontrold clears the active Mode as soon as a header changes.
-        active = self.request("GET", "/modes-active").get("current_mode_uid") if into_mode else None
+        active = self.active_uid() if into_mode else None
         routes = {"post_sensor": ("POST", "/custom-sensors", "sensors", "id"),
                   "post_function": ("POST", "/functions", "functions", "uid"), "put_function": ("PUT", "/functions", None, None),
                   "post": ("POST", "/profiles", "profiles", "uid"), "put": ("PUT", "/profiles", None, None)}
@@ -746,7 +754,7 @@ class CoolerControl:
         """Saves what Restore puts back, unless a snapshot is kept already; True when this made it."""
         if os.path.exists(self.snapshot_path):
             return False
-        active = self.request("GET", "/modes-active").get("current_mode_uid")
+        active = self.active_uid()
         self.save(self.snapshot_path, {"profiles": list(now["profiles"].values()),
                                        "functions": list(now["functions"].values()),
                                        "sensors": list(now["sensors"].values()), "assigned": now["assigned"],
@@ -754,7 +762,8 @@ class CoolerControl:
         return True
 
     def _hold(self, role, duty):
-        """Runs a role's fans at a fixed duty until released, kept in hold.json so a restart doesn't lose their curves."""
+        """Runs a role's fans at a fixed duty until released, kept in hold.json so a restart doesn't lose their curves,
+        nor the Mode the first hold cleared."""
         if role not in ROLES:
             raise ValueError("unknown fan role")
         if type(duty) is not int or not 20 <= duty <= 100:
@@ -762,7 +771,8 @@ class CoolerControl:
         board, assigned = self.board()
         held = self.held()
         before = held.get(role, {}).get("fans") or {f: assigned[f] for f in ROLES[role]}
-        self.save(self.hold_path, dict(held, **{role: {"board": board, "duty": duty, "fans": before}}))
+        mode = next((h["mode"] for h in held.values() if h.get("mode")), None) or self.active_uid()
+        self.save(self.hold_path, dict(held, **{role: {"board": board, "duty": duty, "fans": before, "mode": mode}}))
         for f in ROLES[role]:
             self.request("PUT", f"/devices/{board}/settings/{f}/manual", {"speed_fixed": duty})
         self.state = dict(self.state, hold={r: h["duty"] for r, h in self.held().items()})
@@ -778,6 +788,7 @@ class CoolerControl:
             self.save(self.hold_path, rest)
         else:
             os.unlink(self.hold_path)
+            self.reactivate(held[role].get("mode"))   # with a role still held, the Mode would undo its hold
         self.state = dict(self.state, hold={r: h["duty"] for r, h in rest.items()})
 
     def _restore(self):
@@ -814,7 +825,7 @@ class CoolerControl:
         if self.held():
             raise CCError("release the held fans first")
         board, assigned = self.board()
-        self.save(self.identify_path, {"board": board, "fan": fan, "uid": assigned[fan]})
+        self.save(self.identify_path, {"board": board, "fan": fan, "uid": assigned[fan], "mode": self.active_uid()})
         try:
             self.request("PUT", f"/devices/{board}/settings/{fan}/manual", {"speed_fixed": 100})
         except CCError:
@@ -826,12 +837,14 @@ class CoolerControl:
         self._recover()
 
     def _recover(self):
-        """Puts back the curve of a fan an Identify left flat out (the engine stopped mid-way)."""
+        """Puts back the curve, and the Mode, of a fan an Identify left flat out (the engine stopped mid-way). A failure
+        keeps identify.json, and the engine tries again every minute."""
         if not os.path.exists(self.identify_path):
             return
         with open(self.identify_path) as f:
             held = json.load(f)
         self.request("PUT", f"/devices/{held['board']}/settings/{held['fan']}/profile", {"profile_uid": held["uid"]})
+        self.reactivate(held.get("mode"))
         os.unlink(self.identify_path)
 
 
@@ -1692,7 +1705,6 @@ def run(board, gpu_led):
     chains, chains_mtime, lag_counts = {}, object(), {}
     roles, role_ranges, mode = {}, {}, ""
     cc, cc_at, cc_plan = CoolerControl(), 0.0, None
-    cc.submit("recover")   # an Identify the last engine left running flat out
     labels = {}
     cfg, config_errors = parse_config({})
     theme_stops = list(DEFAULT_THEME_STOPS)
@@ -1718,6 +1730,8 @@ def run(board, gpu_led):
             night_on, night_at = (night_light_active() if cfg["nightDim"] else False), now + 5
             saver_on = screensaver_active()
         if now >= cc_at:   # at start, then again while CoolerControl is down or throttling; a refused token waits
+            if os.path.exists(cc.identify_path):   # an Identify the last engine, or a failed recovery, left flat out
+                cc.submit("recover")
             if cc_at == 0.0 or cc.state["auth"] in ("down", "throttled"):
                 cc.submit("check")
             cc_at = now + 60

@@ -58,7 +58,7 @@ meta cut short).
 Ordered by risk: fixes, then cuts (less code to move), then the structure work, then features on the new structure.
 Times are for the agent doing the work, verification included.
 
-### 1. CoolerControl robustness (about 1 h)
+### 1. CoolerControl robustness (about 1 h) — done
 
 1. H1: `work_one` catches `Exception` at the worker boundary and reports it in `cc.error`.
    → verify: a test raises `StopIteration` and `http.client.IncompleteRead` from a job; the next job still runs.

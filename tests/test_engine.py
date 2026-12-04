@@ -1,4 +1,5 @@
 import json
+import http.client
 import http.server
 import urllib.parse
 import os
@@ -799,6 +800,46 @@ class CoolerControlClient(unittest.TestCase):
         self.assertEqual(self.cc.assigned["fan6"], "exhaust")
         self.assertFalse(os.path.exists(os.path.join(self.dir, "state", "identify.json")))
 
+    def test_an_unexpected_error_is_reported_and_the_worker_goes_on(self):
+        def surprise(error):
+            def job():
+                raise error
+            return job
+        self.client._check = surprise(StopIteration())
+        self.client._recover = surprise(http.client.IncompleteRead(b""))
+        self.client.submit("check")
+        self.assertEqual(self.run_jobs()["error"], "StopIteration")
+        self.client.submit("recover")
+        self.assertIn("IncompleteRead", self.run_jobs()["error"])
+        self.client.submit("identify", "fan9")   # the next job still runs
+        self.assertEqual(self.run_jobs()["error"], "unknown fan header")
+
+    def test_identify_gives_back_the_active_mode(self):
+        engine.IDENTIFY_SECONDS = 0
+        self.addCleanup(setattr, engine, "IDENTIFY_SECONDS", 4)
+        self.cc.modes, self.cc.active = [{"uid": "m", "name": "Thermal RGB · Test", "settings": dict(self.cc.assigned)}], "m"
+        self.client.submit("set_token", self.cc.token)
+        self.client.submit("identify", "fan6")
+        self.assertEqual(self.run_jobs()["error"], "")
+        self.assertEqual((self.cc.active, self.cc.assigned["fan6"]), ("m", "exhaust"))
+        self.assertEqual([(m, p) for m, p, b in self.cc.requests if m != "GET"][-1], ("POST", "/modes-active/m"))
+
+    def test_a_failed_recovery_keeps_its_file_for_the_next_try(self):
+        os.makedirs(os.path.join(self.dir, "state"))
+        path = os.path.join(self.dir, "state", "identify.json")
+        with open(path, "w") as f:
+            json.dump({"board": "board", "fan": "fan6", "uid": "exhaust", "mode": None}, f)
+        self.cc.assigned["fan6"], self.cc.read_only = "manual 100", True
+        self.client.submit("set_token", self.cc.token)
+        self.client.submit("recover")
+        self.assertIn("403", self.run_jobs()["error"])
+        self.assertTrue(os.path.exists(path))
+        self.cc.read_only = False
+        self.client.submit("recover")
+        self.run_jobs()
+        self.assertEqual(self.cc.assigned["fan6"], "exhaust")
+        self.assertFalse(os.path.exists(path))
+
 
 class CoolerControlRoles(unittest.TestCase):
     """Presets, per-role tuning and holding a fixed speed, all undone by one Restore."""
@@ -888,6 +929,17 @@ class CoolerControlRoles(unittest.TestCase):
         self.assertEqual((state["hold"], self.cc.assigned["fan4"]), ({}, "exhaust"))
         self.client.submit("hold", "cpu", 10)
         self.assertIn("20-100", self.run_jobs()["error"])
+
+    def test_holds_keep_the_mode_until_the_last_release(self):
+        self.cc.modes, self.cc.active = [{"uid": "m", "name": "Thermal RGB · Test", "settings": dict(self.cc.assigned)}], "m"
+        self.client.submit("hold", "exhaust", 60)
+        self.client.submit("hold", "cpu", 50)   # the first hold cleared the Mode: the second keeps the first one's
+        self.client.submit("release", "exhaust")
+        self.assertEqual(self.run_jobs()["error"], "")
+        self.assertEqual((self.cc.active, self.cc.assigned["fan1"]), (None, "manual 50"))
+        self.client.submit("release", "cpu")
+        self.run_jobs()
+        self.assertEqual((self.cc.active, self.cc.assigned["fan1"], self.cc.assigned["fan4"]), ("m", "cooler", "exhaust"))
 
     def test_restore_also_lets_go_of_a_hold(self):
         self.client.submit("tune", "cpu", {"deviance": 2.0}, None)
