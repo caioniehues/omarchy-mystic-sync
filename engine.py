@@ -480,6 +480,37 @@ def cc_modes(path=COOLERCONTROL_MODES):
     except (OSError, ValueError, AttributeError, TypeError):
         return "", []
 
+def cc_state(cpu_model, config=COOLERCONTROL_CONFIG, modes=COOLERCONTROL_MODES, calibrations=COOLERCONTROL_CALIBRATIONS,
+             state_dir=CC_STATE):
+    """CoolerControl's state as the engine reads it, for `engine.py --cc-state` (read-only, from the world-readable
+    files, no token): what drives each header, the FAN PRESETS rows, each role's tuning, every Mode with the headers it
+    sets, the calibrations, and what Restore and Release put back. A part that can't be read is empty."""
+    def load(path, reader):
+        try:
+            with open(path, "rb") as f:
+                return reader(f)
+        except (OSError, ValueError):   # TOMLDecodeError and JSONDecodeError are ValueErrors
+            return {}
+    chains, tuning = load_cc(cpu_model, config)
+    cfg, data = load(config, tomllib.load), load(modes, json.load)
+    snap, held = load(os.path.join(state_dir, "cc-snapshot.json"), json.load), load(os.path.join(state_dir, "hold.json"), json.load)
+    board = next((uid for uid, name in cfg.get("devices", {}).items() if name == "nct6687"), None)
+    names = {p.get("uid"): p.get("name", "") for p in cfg.get("profiles", [])}
+    snap_names = {p.get("uid"): p.get("name", "") for p in snap.get("profiles", [])}
+    mode_names = {m.get("uid"): m.get("name", "") for m in data.get("modes", [])}
+    return {"headers": {fan: dict(chain, role=role_of(fan)) for fan, chain in chains.items()},
+            "presets": preset_status(chains) if chains else {},
+            "tuning": tuning,
+            "modes": [{"name": m.get("name", ""), "active": m.get("uid") == data.get("current_active_mode"),
+                       "headers": {fan: names.get(s.get("profile_uid"), s.get("profile_uid"))
+                                   for fan, s in m.get("all_device_settings", {}).get(board, {}).items()}}
+                      for m in data.get("modes", [])],
+            "calibrations": {fan: {k: c.get(k) for k in ("rpm_max", "min_stable_duty", "timestamp")}
+                             for fan, c in load_calibrations(config, calibrations).items()},
+            "restore": snap and {"headers": {fan: snap_names.get(uid, uid) for fan, uid in snap.get("assigned", {}).items()},
+                                 "mode": mode_names.get(snap.get("mode"), snap.get("mode")), "taken": snap.get("taken"),
+                                 "deletes": {kind: len(uids) for kind, uids in snap.get("created", {}).items()}},
+            "held": held}
 def game_job(gaming, started, idle_for, mode):
     """What game mode does now: "start" while a game window is open, a Mode is chosen and it hasn't started; "end" once
     it has and no game window was open for GAME_LINGER s; else None."""
@@ -1809,6 +1840,11 @@ def service_active(name):
         return False
 
 
+def cpu_model_name():
+    """The CPU's model name, which CoolerControl names the CPU's sensor device by; None when unreadable."""
+    return next((line.split(":", 1)[1].strip() for line in (read(f"{PROC}/cpuinfo") or "").split("\n")
+                 if line.startswith("model name")), None)
+
 def main():
     board, gpu_led = MysticLight(), NitroGlow()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
@@ -1823,8 +1859,7 @@ def run(board, gpu_led):
     dpms = HyprDpms()
     board.boot_reset(os.path.join(os.environ["XDG_RUNTIME_DIR"], "thermal-rgb-board-reset"))
     # CoolerControl names the CPU's sensor device by the model name.
-    cpu_model = next((line.split(":", 1)[1].strip() for line in (read(f"{PROC}/cpuinfo") or "").split("\n")
-                      if line.startswith("model name")), None)
+    cpu_model = cpu_model_name()
     amdgpu = hwmon("amdgpu")
     gpu_crit = ((read_int(f"{amdgpu}/temp2_crit") if amdgpu else None) or GPU_CRIT * 1000) / 1000
     chains, config_mtime, lag_counts, hot_ticks = {}, object(), {}, {}
@@ -2057,4 +2092,16 @@ def run(board, gpu_led):
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--cc-state"]:   # JSON with one line for each header, Mode, calibration...: grep or jq
+        def section(v):
+            if not v or not isinstance(v, (dict, list)):
+                return json.dumps(v, ensure_ascii=False)
+            if isinstance(v, dict):
+                lines = [f"  {json.dumps(k, ensure_ascii=False)}: {json.dumps(x, ensure_ascii=False)}" for k, x in v.items()]
+                return "{\n" + ",\n".join(lines) + "\n }"
+            return "[\n" + ",\n".join(f"  {json.dumps(x, ensure_ascii=False)}" for x in v) + "\n ]"
+        print("{\n" + ",\n".join(f" {json.dumps(k)}: {section(v)}" for k, v in cc_state(cpu_model_name()).items()) + "\n}")
+    elif sys.argv[1:]:
+        sys.exit("usage: engine.py [--cc-state]   (no option: the LED engine, which the plugin's service runs)")
+    else:
+        main()

@@ -212,6 +212,30 @@ class Config(unittest.TestCase):
         self.assertEqual(engine.load_cc("Test CPU", self.write('[[profiles]]\nuid = "p_case_cpu"\n')), ({}, {}))
         self.assertIsNone(engine.source_level("gpu-curve", {"gpu": 60.0}, engine.RANGES, {}))
 
+    def test_cc_state_reads_each_part_from_the_files(self):   # engine.py --cc-state: no token, nothing written
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        paths = [os.path.join(root, p) for p in ("config.toml", "modes.json", "calibrations.json", "state")]
+        self.assertEqual(engine.cc_state("Test CPU", *paths), {"headers": {}, "presets": {}, "tuning": {}, "modes": [],
+                                                             "calibrations": {}, "restore": {}, "held": {}})
+        put(root, "config.toml", cc_config([[40.0, 40], [72.0, 100]], [[40.0, 40], [72.0, 100]]))
+        put(root, "modes.json", json.dumps({"current_active_mode": "m1", "modes": [{"uid": "m1", "name": "Quiet", "all_device_settings": {
+            "board": {"fan1": {"profile_uid": "cooler"}, "fan6": {"profile_uid": "gone"}}}}]}))
+        put(root, "calibrations.json", json.dumps({"calibrations": [
+            {"device_uid": "board", "channel_name": "fan3", "calibration": FAN3_CALIBRATION}]}))
+        put(root, "state/cc-snapshot.json", json.dumps({"profiles": [{"uid": "old", "name": "Old"}], "assigned": {"fan1": "old"},
+                                                     "mode": "m1", "created": {"profiles": ["a", "b"], "modes": []}}))
+        put(root, "state/hold.json", json.dumps({"cpu": {"duty": 60}}))
+        state = engine.cc_state("Test CPU", *paths)
+        self.assertEqual((state["headers"]["fan6"]["profile"], state["headers"]["fan6"]["role"]), ("Exhaust", "cpu"))
+        self.assertEqual(state["presets"]["fan3"], {"role": "intake", "fans": ["fan3"], "preset": ""})
+        self.assertEqual(state["tuning"]["cpu"]["profile"], "Cooler")
+        self.assertEqual(state["modes"], [{"name": "Quiet", "active": True, "headers": {"fan1": "Cooler", "fan6": "gone"}}])
+        self.assertEqual(state["calibrations"], {"fan3": {"rpm_max": 1951, "min_stable_duty": None, "timestamp": None}})
+        self.assertEqual(state["restore"], {"headers": {"fan1": "Old"}, "mode": "Quiet", "taken": None,
+                                            "deletes": {"profiles": 2, "modes": 0}})
+        self.assertEqual(state["held"], {"cpu": {"duty": 60}})
+
 
 class Discovery(unittest.TestCase):
     def setUp(self):

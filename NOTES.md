@@ -79,17 +79,19 @@ Machine: MSI B650 GAMING PLUS WIFI (MS-7E26), Ryzen 5 7600X, Sapphire RX 7800 XT
   unchanged); only readings differ. Both calibrations and the scripts (`after-dc.sh`, `after-pwm.sh`, which restores
   `calibrations-pwm.json`) are in the folder above.
 
-### State left at the end of the 2026-12-04 session
-- Active Mode **Thermal RGB · CPU Balanced · Intake Balanced** (2026-12-04, evening): the first per-row preset, which
-  moved fan6 onto "CPU Cooler (Balanced, Calibrated)" (a dry `POST /profiles/generate` first: it reused every profile
-  and made nothing new). Before it, **Thermal RGB · CPU Balanced · Case Balanced**, regenerated after calibration
-  (`(Balanced, Calibrated)` profiles), with fan5 moved to "Case Airflow (Balanced, Calibrated)" and fan4 to
-  "Unmanaged" after the layout change; it held fan6 on "Case Exhaust", so it was deleted. The four older Thermal RGB
-  Modes were deleted too.
+### Live state, and how it got there (2026-12-04)
+`./engine.py --cc-state` prints CoolerControl's state now, read-only from its files: each header's profile and curves,
+the FAN PRESETS rows, each role's tuning, every Mode with its headers and which one is active, the calibrations, and
+what Restore (`r` in the wide view) and Release put back. Read it there, not here. How it got there:
+- The first per-row preset made **Thermal RGB · CPU Balanced · Intake Balanced** (evening) and moved fan6 onto "CPU
+  Cooler (Balanced, Calibrated)" (a dry `POST /profiles/generate` first: it reused every profile and made nothing new).
+  The Mode before it, **Thermal RGB · CPU Balanced · Case Balanced** (regenerated after calibration, with fan5 and fan4
+  moved after the layout change), held fan6 on "Case Exhaust", so it was deleted, as were the four older Thermal RGB
+  Modes.
 - CPU smoothing was set to 4 s by mistake, then back to the preset's 8 s; the unused `Auto EMA temp1 4s` sensor
   remains.
-- `~/.local/state/caio.thermal-rgb/cc-snapshot.json` exists: Restore (`r` in the wide view) returns to the
-  Performance base and deletes the profiles, functions, sensors and Modes made since (Modes already gone are skipped).
+- Restore returns to the Performance base and deletes the profiles, functions, sensors and Modes made since the
+  snapshot (`~/.local/state/caio.thermal-rgb/cc-snapshot.json`); Modes already gone are skipped.
 
 ## RGB hardware
 - GPU: Sapphire Nitro Glow V3 chip over i2c (`i2c-dev` loaded at boot); register map in `docs/nitro-glow.md`.
