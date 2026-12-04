@@ -200,6 +200,51 @@ Times are for the agent doing the work, verification included.
    "CPU Silent · Case Performance" while it was open and came back 32 s after it closed; config.toml unchanged,
    modes.json only records the switch in `previous_active_mode`.
 
+## Phases after review 2
+
+Approved 2026-12-04 at `41470e5`, from `docs/review-2.md` (ids B1–B5, D1–D3, S6–S12, L1 refer to it). Same
+way of working: one phase at a time, each with its tests, docs and a commit. Live checks: shell restarts and panel
+captures allowed; no CoolerControl writes needed. Test assertions may change for S7, S11 and S12. B3: docs only.
+
+### 12. A pending Identify hand-back comes first (about 20 min)
+
+1. B1: before any job that writes to CoolerControl, the worker runs a pending `recover`. If that fails, the job
+   fails with the same error and the record stays for the 60 s retry.
+   → verify: fake-server tests where fan4's hand-back is pending and fan5 is identified, then a preset is
+   switched: fan4 gets its curve back first both times.
+
+### 13. Deleting a palette cleans up after it (about 15 min)
+
+1. B2: `deletePalette` also points scenes using it at `hue` / `""`, and drops the `presetPalettes` entries
+   naming it.
+   → verify: `parse_config` on the settings the panel writes reports no error; live: save a palette, a scene on
+   it, delete the palette, and check the scene chip stays with no warning.
+
+### 14. Composer sliders keep their values (about 20 min)
+
+1. B4: the selected stop's H, S and V live in the panel's state. Picking a stop, the hex field and the swatches
+   set them from the colour; the sliders set the colour from them.
+   → verify: live, a `#000000` stop: raise H and S, then V, and get the picked hue.
+
+### 15. Docs and strings (about 15 min)
+
+1. D1 and B3: README states what stopping the engine does on SIGTERM, on EOF and on a plugin disable or
+   reload; Remove runs `pause` first. NOTES records Quickshell's `QProcess::kill()`.
+2. D2: the five stale comments. D3: the README diagram's stdin list. B5: `composer.too_many` takes `%1`.
+
+### 16. Engine simplifications (about 45 min)
+
+1. S6, S9: `plan_reaches` inline; one Hyprland socket helper.
+2. S7: `outputs()` becomes the GPU LED's colour alone. S11: delete `frame()` and `MysticLight.show()` with their
+   tests. S12: one read of `modes.json` gives the active Mode and the list.
+   → verify: tests, ruff (no new findings), the engine's status line unchanged in shape.
+
+### 17. Overview fan rows kept (about 10 min)
+
+1. L1: the rows repeat over the fans' labels, as the cards do, so they live across status lines and their
+   width animates.
+   → verify: live capture; `qs log` clean.
+
 ## Checks for every phase
 
 - `python3 -B -I -m unittest discover -s tests` and `node tests/js/curve.test.js` (and the new Node tests).
