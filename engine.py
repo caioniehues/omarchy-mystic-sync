@@ -392,14 +392,16 @@ def load_cc(cpu_model, path=COOLERCONTROL_CONFIG, held=None):
         return {}, {}
 
 
-def mode_list(path=COOLERCONTROL_MODES):
-    """CoolerControl's Modes as [{"uid", "name"}], from modes.json, for the game mode picker; [] when unreadable."""
+def cc_modes(path=COOLERCONTROL_MODES):
+    """CoolerControl's Modes from its world-readable modes.json, in one read: (the active Mode's name or "", every Mode
+    as [{"uid", "name"}] for the game mode picker); ("", []) when unreadable."""
     try:
         with open(path) as f:
-            modes = json.load(f).get("modes", [])
-        return [{"uid": m["uid"], "name": m.get("name", "")} for m in modes if isinstance(m, dict) and "uid" in m]
+            data = json.load(f)
+        modes = [{"uid": m["uid"], "name": m.get("name", "")} for m in data.get("modes", []) if isinstance(m, dict) and "uid" in m]
+        return next((m["name"] for m in modes if m["uid"] == data.get("current_active_mode")), ""), modes
     except (OSError, ValueError, AttributeError, TypeError):
-        return []
+        return "", []
 
 def game_job(gaming, started, idle_for, mode):
     """What game mode does now: "start" while a game window is open, a Mode is chosen and it hasn't started; "end" once
@@ -409,16 +411,6 @@ def game_job(gaming, started, idle_for, mode):
     if started and not gaming and idle_for >= GAME_LINGER:
         return "end"
     return None
-
-def active_mode(path=COOLERCONTROL_MODES):
-    """The name of CoolerControl's active Mode, from its world-readable modes.json, or ""."""
-    try:
-        with open(path) as f:
-            modes = json.load(f)
-        uid = modes.get("current_active_mode")
-        return next((m.get("name", "") for m in modes.get("modes", []) if isinstance(m, dict) and m.get("uid") == uid), "")
-    except (OSError, ValueError, AttributeError):
-        return ""
 
 
 def plan_change(profiles, assigned, fans, graph_fn, offset, label, new_uid):
@@ -937,14 +929,8 @@ def describe_plan(path, fan, graphs, offset, labels):
     for op in ops:
         if op[0] != "assign":
             out["copies" if op[0] == "post" else "edits"].append(profiles[op[2]].get("name", op[2]))
-    out["others"] = [labels.get(f, f) for f in sorted(assigned) if f != fan and plan_reaches(profiles, assigned[f], copied)]
+    out["others"] = [labels.get(f, f) for f in sorted(assigned) if f != fan and _reach(profiles, assigned[f]) & copied]
     return out
-
-
-def plan_reaches(profiles, uid, wanted, depth=0):
-    """Whether a profile is one of wanted or holds one, through Mix and Overlay members."""
-    members = profiles.get(uid, {}).get("member_profile_uids", []) if depth < 4 else []
-    return uid in wanted or any(plan_reaches(profiles, m, wanted, depth + 1) for m in members)
 
 
 def chain_duty(chain, temps):
@@ -1241,17 +1227,12 @@ def gamma_scale(rgb, brightness):
     return tuple(0 if c == 0 else max(1, round(c * scale)) for c in rgb)
 
 
-def outputs(case_rgb, gpu_rgb, brightness, dark, preview):
-    """(board colour, GPU LED colour) for this tick. preview is ("case"|"gpu"|"both", rgb) or None."""
+def gpu_output(gpu_rgb, brightness, dark, preview):
+    """The GPU LED's colour this tick; the chip dims it with its own brightness register. preview is ("case"|"gpu"|"both",
+    rgb), a sweep's (led, rgb, level), or None."""
     if dark or brightness <= 0:
-        return (0, 0, 0), (0, 0, 0)
-    leds = {"case": case_rgb, "gpu": gpu_rgb}
-    if preview:
-        if preview[0] == "both":
-            leds["case"] = leds["gpu"] = preview[1]
-        else:
-            leds[preview[0]] = preview[1]
-    return gamma_scale(leds["case"], brightness), tuple(leds["gpu"])
+        return (0, 0, 0)
+    return tuple(preview[1]) if preview and preview[0] in ("gpu", "both") else tuple(gpu_rgb)
 
 
 def render_case_slots(effect, case_rgb, x, brightness, dark, preview=None):
@@ -1272,12 +1253,16 @@ def render_case_slots(effect, case_rgb, x, brightness, dark, preview=None):
     return slots
 
 
-def _hypr_query(cmd, runtime=None):
+def _hypr_sockets(name, runtime=None):
+    """Hyprland's sockets called name (.socket.sock for requests, .socket2.sock for events): this session's first."""
     runtime = runtime or os.environ.get("XDG_RUNTIME_DIR", "/tmp")
     sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
-    candidates = [os.path.join(runtime, "hypr", sig, ".socket.sock")] if sig else []
-    candidates += [p for p in glob.glob(os.path.join(runtime, "hypr", "*", ".socket.sock")) if p not in candidates]
-    for path in candidates:
+    first = [os.path.join(runtime, "hypr", sig, name)] if sig else []
+    return first + [p for p in glob.glob(os.path.join(runtime, "hypr", "*", name)) if p not in first]
+
+
+def _hypr_query(cmd, runtime=None):
+    for path in _hypr_sockets(".socket.sock", runtime):
         try:
             with socket.socket(socket.AF_UNIX) as s:
                 s.settimeout(0.5)
@@ -1347,11 +1332,7 @@ class HyprDpms:
         if now < self.retry_at:
             return False
         self.retry_at = now + self.RETRY
-        runtime = self.runtime or os.environ.get("XDG_RUNTIME_DIR", "/tmp")
-        sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
-        candidates = [os.path.join(runtime, "hypr", sig, ".socket2.sock")] if sig else []
-        candidates += [p for p in glob.glob(os.path.join(runtime, "hypr", "*", ".socket2.sock")) if p not in candidates]
-        for path in candidates:
+        for path in _hypr_sockets(".socket2.sock", self.runtime):
             s = socket.socket(socket.AF_UNIX)
             try:
                 s.settimeout(0.5)
@@ -1447,11 +1428,6 @@ def frame_slots(slots):
     for rgb in slots:
         buf.extend(rgb)
     return bytes(buf)
-
-
-def frame(rgb):
-    """Report 0x53: the same colour in all 240 per-LED slots."""
-    return bytes((0x53, 0x25, 0x06, 0x00, 0x00)) + bytes(rgb) * 240
 
 
 def usb_device(hidraw_dir):
@@ -1562,9 +1538,6 @@ class MysticLight:
         except OSError:
             self.close()
             self.state = "error"
-
-    def show(self, rgb):
-        self.show_slots([rgb] * 240)
 
     def reset(self):
         """USB-reset the controller (un-wedges it; the user has an ACL on the node), then re-open.
@@ -1753,7 +1726,7 @@ def run(board, gpu_led):
     amdgpu = hwmon("amdgpu")
     gpu_crit = ((read_int(f"{amdgpu}/temp2_crit") if amdgpu else None) or GPU_CRIT * 1000) / 1000
     chains, config_mtime, lag_counts, hot_ticks = {}, object(), {}, {}
-    roles, mode = {}, ""
+    roles, mode, modes = {}, "", []
     cc, cc_at, cc_plan = CoolerControl(), 0.0, None
     labels = {}
     cfg, config_errors = parse_config({})
@@ -1796,7 +1769,7 @@ def run(board, gpu_led):
             if mtime != config_mtime:   # CoolerControl rewrites it after every change
                 held = {fan: uid for h in cc.held().values() for fan, uid in h["fans"].items()}
                 (chains, roles), config_mtime = load_cc(cpu_model, held=held), mtime
-            mode = active_mode()
+            mode, modes = cc_modes()
         if now >= sense_at:
             s, sense_at = sensors(), now + SENSE
             labels = {f"fan{i}": f["label"] for i, f in enumerate(s["fans"], 1)}
@@ -1829,7 +1802,7 @@ def run(board, gpu_led):
             preview = None
             active_preview = None
 
-        _, glow_rgb = outputs(rgb, gpu_rgb, cfg["brightness"], dark, active_preview)
+        glow_rgb = gpu_output(gpu_rgb, cfg["brightness"], dark, active_preview)
         slots = render_case_slots(cfg["effect"], rgb, x, cfg["brightness"], dark, active_preview)
         board.look = (BOARD_RESTS[cfg["restBoard"]], theme_stops[0][1] if cfg["restBoard"] in COLOURED_RESTS else None)
         gpu_led.look = cfg["restGpu"]  # also what main() leaves them on when the engine stops
@@ -1884,7 +1857,7 @@ def run(board, gpu_led):
                                  "curves": "ok" if chains else "missing"},
                       # Only when they change; Service.qml keeps the last of each. lists goes once per start.
                       **only_changed({"lists": LISTS, "palettes": palettes_status, "roles": roles, "curves": curves,
-                                      "scenes": cfg["scenes"], "modes": mode_list()}, sent)}
+                                      "scenes": cfg["scenes"], "modes": modes}, sent)}
             try:
                 print(json.dumps(status, separators=(",", ":")), flush=True)
             except BrokenPipeError:

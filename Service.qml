@@ -37,7 +37,7 @@ Item {
   property var palettes: ({})
   // The saved lighting scenes, as the engine took them (engine.py SCENE_KEYS): {name: {caseSource, ...}}.
   property var scenes: ({})
-  // CoolerControl's Modes, [{uid, name}], for the game mode picker (engine.py mode_list).
+  // CoolerControl's Modes, [{uid, name}], for the game mode picker (engine.py cc_modes).
   property var modes: []
   // The game Mode is on: a window tagged game is open, or closed less than 30 s ago (engine.py game_job).
   readonly property bool gaming: Boolean(status.game)

@@ -96,7 +96,7 @@ class Packets(unittest.TestCase):
         self.assertEqual(engine.board_info("", None, None), "")
 
     def test_frame_fills_all_240_slots(self):
-        f = engine.frame((1, 2, 3))
+        f = engine.frame_slots([(1, 2, 3)] * 240)
         self.assertEqual(len(f), 725)
         self.assertEqual(f[:5], bytes((0x53, 0x25, 0x06, 0, 0)))
         self.assertEqual(f[5:], bytes((1, 2, 3)) * 240)
@@ -655,19 +655,16 @@ class Roles(unittest.TestCase):
         self.assertEqual(engine.game_job(False, True, engine.GAME_LINGER, "loud"), "end")
         self.assertEqual(engine.game_job(False, True, engine.GAME_LINGER, ""), "end")   # cleared mid-game: still back
 
-    def test_the_mode_list_is_read_from_modes_json(self):
+    def test_the_modes_are_read_from_modes_json_in_one_go(self):
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
-            json.dump({"modes": [{"uid": "m1", "name": "Quiet", "all_device_settings": {}}, "junk"]}, f)
+            json.dump({"modes": [{"uid": "m1", "name": "Quiet", "all_device_settings": {}}, "junk", {"uid": "m2", "name": "Loud"}],
+                       "current_active_mode": "m2"}, f)
         self.addCleanup(os.unlink, f.name)
-        self.assertEqual(engine.mode_list(f.name), [{"uid": "m1", "name": "Quiet"}])
-        self.assertEqual(engine.mode_list(f.name + ".missing"), [])
-
-    def test_the_active_mode_is_read_from_modes_json(self):
-        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
-            json.dump({"modes": [{"uid": "m1", "name": "Quiet"}], "current_active_mode": "m1"}, f)
-        self.addCleanup(os.unlink, f.name)
-        self.assertEqual(engine.active_mode(f.name), "Quiet")
-        self.assertEqual(engine.active_mode(f.name + ".missing"), "")
+        self.assertEqual(engine.cc_modes(f.name), ("Loud", [{"uid": "m1", "name": "Quiet"}, {"uid": "m2", "name": "Loud"}]))
+        with open(f.name, "w") as g:
+            json.dump({"modes": [{"uid": "m1", "name": "Quiet"}], "current_active_mode": None}, g)
+        self.assertEqual(engine.cc_modes(f.name), ("", [{"uid": "m1", "name": "Quiet"}]))
+        self.assertEqual(engine.cc_modes(f.name + ".missing"), ("", []))
 
     def test_bad_tuning_is_refused(self):
         for fields in ({"response_delay": -1}, {"deviance": 50}, {"duty_maximum": 0}, {"colour": 1}, {"only_downward": 2}):
@@ -1104,19 +1101,20 @@ class CoolerControlRoles(unittest.TestCase):
 
 
 class Outputs(unittest.TestCase):
-    def test_each_led_gets_its_own_colour(self):
-        self.assertEqual(engine.outputs((255, 0, 0), (0, 0, 255), 100, False, None), ((255, 0, 0), (0, 0, 255)))
+    def test_the_gpu_led_gets_its_own_colour(self):
+        self.assertEqual(engine.gpu_output((0, 0, 255), 100, False, None), (0, 0, 255))
 
     def test_brightness_dark_and_preview(self):
         # Case LED uses gamma=2.2 scaling; GPU keeps full RGB and uses hardware register 0x3E
-        self.assertEqual(engine.outputs((255, 0, 0), (0, 0, 255), 50, False, None), ((55, 0, 0), (0, 0, 255)))
+        self.assertEqual(engine.gamma_scale((255, 0, 0), 50), (55, 0, 0))
+        self.assertEqual(engine.gpu_output((0, 0, 255), 50, False, None), (0, 0, 255))
         self.assertEqual(engine.gamma_scale((255, 0, 0), 5), (1, 0, 0))  # dim non-zero channel preserved
-        self.assertEqual(engine.outputs((255, 0, 0), (0, 0, 255), 100, True, ("gpu", (1, 2, 3))),
-                         ((0, 0, 0), (0, 0, 0)))
-        self.assertEqual(engine.outputs((255, 0, 0), (0, 0, 255), 100, False, ("gpu", (0, 255, 0))),
-                         ((255, 0, 0), (0, 255, 0)))
-        self.assertEqual(engine.outputs((255, 0, 0), (0, 0, 255), 100, False, ("both", (10, 20, 30))),
-                         ((10, 20, 30), (10, 20, 30)))
+        self.assertEqual(engine.gpu_output((0, 0, 255), 100, True, ("gpu", (1, 2, 3))), (0, 0, 0))
+        self.assertEqual(engine.gpu_output((0, 0, 255), 0, False, None), (0, 0, 0))
+        self.assertEqual(engine.gpu_output((0, 0, 255), 100, False, ("gpu", (0, 255, 0))), (0, 255, 0))
+        self.assertEqual(engine.gpu_output((0, 0, 255), 100, False, ("both", (10, 20, 30))), (10, 20, 30))
+        self.assertEqual(engine.gpu_output((0, 0, 255), 100, False, ("case", (10, 20, 30))), (0, 0, 255))
+        self.assertEqual(engine.gpu_output((0, 0, 255), 100, False, ("gpu", (9, 9, 9), 0.5)), (9, 9, 9))   # a sweep
 
     def test_case_effects_render_240_slots(self):
         solid = engine.render_case_slots("solid", (255, 0, 0), 0.5, 100, False)
@@ -1333,11 +1331,11 @@ class BoardWrites(unittest.TestCase):
 
     def test_one_step_changes_wait_for_the_refresh(self):
         for rgb in ((0, 222, 199), (0, 221, 199), (0, 222, 199), (0, 220, 199)):
-            self.board.show(rgb)
+            self.board.show_slots([rgb] * 240)
         self.assertEqual(self.colours(), [(0, 222, 199), (0, 220, 199)])
-        self.board.show((0, 221, 199))
+        self.board.show_slots([(0, 221, 199)] * 240)
         self.board.sent_at -= self.board.REFRESH
-        self.board.show((0, 221, 199))
+        self.board.show_slots([(0, 221, 199)] * 240)
         self.assertEqual(self.colours(), [(0, 222, 199), (0, 220, 199), (0, 221, 199)])
 
 

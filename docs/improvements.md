@@ -243,12 +243,16 @@ captures allowed; no CoolerControl writes needed. Test assertions may change for
    Built: the settings form's `restBoard` description and `setup.rest_note` still say "after the engine stops"; that
    holds for SIGTERM and EOF, and the README now says what a disable does, so they stay.
 
-### 16. Engine simplifications (about 45 min)
+### 16. Engine simplifications (about 45 min) — done
 
 1. S6, S9: `plan_reaches` inline; one Hyprland socket helper.
 2. S7: `outputs()` becomes the GPU LED's colour alone. S11: delete `frame()` and `MysticLight.show()` with their
    tests. S12: one read of `modes.json` gives the active Mode and the list.
    → verify: tests, ruff (no new findings), the engine's status line unchanged in shape.
+   Built: `outputs()` is `gpu_output()`; `frame()`'s test now checks `frame_slots`, the one the engine sends, and the
+   1-step test drives `show_slots`. `cc_modes()` replaces `mode_list` and `active_mode`. engine.py is 29 lines
+   shorter. Checked with `engine.run()` and both LEDs stubbed (`/tmp/trgb_status.py`), old and new side by side:
+   the same keys on the first and later status lines, the same Modes and active Mode.
 
 ### 17. Overview fan rows kept (about 10 min)
 
