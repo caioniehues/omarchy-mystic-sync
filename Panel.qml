@@ -602,12 +602,14 @@ Panel {
     function lightsOff(): string { root.saveSettings({ lightsOff: !root.setting("lightsOff", false) }); return "ok" }
     function scene(name: string): string { return root.applyScene(name) ? "ok" : "no scene " + name }
     function nextScene(): string { return root.nextScene() || "no scenes" }
+    // All the service keeps but the history rings: the last status line, then each part that comes only when it changes.
     function status(): string {
-      const s = root.service ? root.service.status : {}
-      return JSON.stringify({ enabled: s.enabled, cpu: s.cpu, gpu: s.gpu, cpu_load: s.cpu_load, gpu_load: s.gpu_load,
-                              case: s.case, gpu_led: s.gpu_led, lights_off: s.lights_off, health: s.health,
-                              fans: root.service ? root.service.fans : [], gpu_fan: s.gpu_fan, cc: s.cc,
-                              roles: root.service ? root.service.roles : {} })
+      const v = root.service
+      if (!v) return "{}"
+      return JSON.stringify(Object.assign({}, v.status, { fans: v.fans, roles: v.roles, presets: v.presets, curves: v.curves,
+                                                          lists: v.lists, palettes: v.palettes, scenes: v.scenes, modes: v.modes,
+                                                          config: v.config, previewing: v.previewing,
+                                                          engine_running: v.engineRunning, last_error: v.lastError }))
     }
   }
 

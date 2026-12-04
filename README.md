@@ -176,8 +176,8 @@ mystic-sync units) at the same time: they would fight over the colours.
   `r` restores, Esc drops the point.
 - IPC, for keybinds and scripts (`omarchy-shell caio.thermal-rgb <method>`):
   `open`, `close`, `toggle`, `pause`, `resume`, `togglePause`, `lightsOff`
-  (toggles), `scene <name>`, `nextScene` (the one after the scene that is on), and `status` (JSON: temperatures,
-  loads, LED colours, health, fans).
+  (toggles), `scene <name>`, `nextScene` (the one after the scene that is on), and `status` (JSON: the engine's
+  last status line, the fan roles, presets, curves, lists, palettes, scenes, Modes and settings; not the history).
   For example, in `~/.config/hypr/bindings.lua` (pick a free chord; `omarchy menu keybindings --print` lists the taken ones):
   `o.bind("SUPER + CTRL + L", "Pause Thermal RGB", "omarchy-shell caio.thermal-rgb togglePause")`
 
