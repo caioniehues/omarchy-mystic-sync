@@ -19,6 +19,8 @@ Item {
   readonly property var cpu: status.cpu !== undefined ? status.cpu : null
   readonly property var gpu: status.gpu !== undefined ? status.gpu : null
   readonly property var hot: status.hot !== undefined ? status.hot : null
+  readonly property var cpuLoad: status.cpu_load !== undefined ? status.cpu_load : null
+  readonly property var gpuLoad: status.gpu_load !== undefined ? status.gpu_load : null
   readonly property var fans: status.fans !== undefined ? status.fans : []
   readonly property var history: status.history !== undefined ? status.history : []
   readonly property string caseColor: status.case !== undefined ? String(status.case) : ""
@@ -26,6 +28,11 @@ Item {
   readonly property real progress: status.x !== undefined ? Number(status.x) : 0
   readonly property real gpuProgress: status.gpu_x !== undefined ? Number(status.gpu_x) : 0
   readonly property bool dark: Boolean(status.dark)
+  readonly property bool paused: status.enabled === false
+  readonly property var ranges: status.ranges !== undefined ? status.ranges : ({})
+  readonly property real floor: status.floor !== undefined ? Number(status.floor) : 30
+  readonly property var headers: status.headers !== undefined ? status.headers : ({})
+  readonly property string boardInfo: status.board_info !== undefined ? String(status.board_info) : ""
   readonly property bool lightsOff: Boolean(status.lights_off)
   readonly property int brightness: status.brightness !== undefined ? Number(status.brightness) : 100
   readonly property string ambientDim: status.ambient_dim !== undefined ? String(status.ambient_dim) : ""

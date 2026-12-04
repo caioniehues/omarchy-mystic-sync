@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "caio.thermal-rgb",
   "name": "Thermal RGB",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "author": "caio",
   "license": "MIT",
   "description": "Colours the case and GPU LEDs by fan duty, temperature or load through OKLCH/HSV/RGB or Omarchy-themed palettes, supports animated fan effects and ambient auto-dim, and shows temperatures, history, fans and lighting health in the bar.",
   "kinds": ["service", "bar-widget"],
   "keepLoaded": true,
-  "entryPoints": { "service": "Service.qml", "barWidget": "BarWidget.qml" },
+  "entryPoints": { "service": "Service.qml", "barWidget": "Panel.qml" },
   "barWidget": {
     "displayName": "Thermal RGB",
     "description": "Temperatures, fans and the thermal LED colour",
@@ -16,6 +16,7 @@
     "allowMultiple": false,
     "defaultSection": "right",
     "defaults": {
+      "enabled": true,
       "caseSource": "fans",
       "gpuSource": "gpu-curve",
       "palette": "hue",
@@ -28,8 +29,9 @@
       "mediaDim": false
     },
     "schema": [
-      { "key": "caseSource", "type": "enum", "label": "Case LEDs follow", "options": ["fans", "gpu-curve", "cpu-temp", "gpu-temp", "cpu-load", "gpu-load"], "defaultValue": "fans", "description": "fans: intake fan duty. gpu-curve: the GPU fan curve at the junction temperature. Temperatures map 40-90 °C (CPU) and 40-100 °C (GPU junction)." },
-      { "key": "gpuSource", "type": "enum", "label": "GPU LED follows", "options": ["fans", "gpu-curve", "cpu-temp", "gpu-temp", "cpu-load", "gpu-load"], "defaultValue": "gpu-curve" },
+      { "key": "enabled", "type": "boolean", "label": "Enabled", "defaultValue": true, "description": "Off pauses Thermal RGB: the board and the GPU run their own rainbow." },
+      { "key": "caseSource", "type": "enum", "label": "Case LEDs follow", "options": ["fans", "gpu-curve", "cpu-temp", "gpu-temp", "cpu-load", "gpu-load", "hottest", "busiest", "off"], "defaultValue": "fans", "description": "fans: intake fan duty. gpu-curve: the GPU fan curve at the junction temperature. hottest/busiest: whichever of CPU and GPU is further into its range. Ranges are set in the widget's composer (defaults 40-90 °C CPU, 40-100 °C GPU junction)." },
+      { "key": "gpuSource", "type": "enum", "label": "GPU LED follows", "options": ["fans", "gpu-curve", "cpu-temp", "gpu-temp", "cpu-load", "gpu-load", "hottest", "busiest", "off"], "defaultValue": "gpu-curve" },
       { "key": "palette", "type": "string", "label": "Case palette", "defaultValue": "hue", "description": "hue, omarchy, thermal, ice-fire, traffic, violet, or a palette made in the widget's composer." },
       { "key": "gpuPalette", "type": "string", "label": "GPU palette", "defaultValue": "", "description": "Leave empty to share the case palette, or name another palette." },
       { "key": "effect", "type": "enum", "label": "Case effect", "options": ["solid", "breathe", "wave", "dual"], "defaultValue": "solid", "description": "solid: uniform colour. breathe: load-paced pulse. wave: rotating ring comet. dual: case colour on slots 0-7, GPU colour on slots 8+." },
