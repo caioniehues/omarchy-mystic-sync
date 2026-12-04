@@ -226,7 +226,7 @@ Column {
         onTextEdited: {
           if (/^#[0-9a-fA-F]{6}$/.test(text)) {
             composer.widget.cError = ""
-            composer.widget.editStop(composer.widget.cSel, composer.widget.cStops[composer.widget.cSel][0], text.toLowerCase(), true)
+            composer.widget.editStop(composer.widget.cSel, composer.widget.cStops[composer.widget.cSel][0], text.toLowerCase(), "hex")
           }
         }
         onEditingFinished: {

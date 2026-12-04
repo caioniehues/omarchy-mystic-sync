@@ -441,12 +441,13 @@ Panel {
   property string cLed: "case"
   property string cError: ""
   readonly property bool cMiddle: cSel > 0 && cSel < cStops.length - 1
-  readonly property var cHsv: {
-    if (cSel >= 0 && cSel < cStops.length && cStops[cSel]) {
-      const rgb = Colour.parseRgb(cStops[cSel][1])
-      return Colour.rgbToHsv(rgb[0], rgb[1], rgb[2])
-    }
-    return [0, 1, 1]
+  // The selected stop's hue, saturation and value (0..1) as the sliders left them. Taken from its colour only when that
+  // changes another way: black has every hue and saturation, grey every hue, so reading them back would reset them.
+  property var cHsv: [0, 1, 1]
+  function syncHsv() {
+    if (cSel < 0 || cSel >= cStops.length || !cStops[cSel]) return
+    const rgb = Colour.parseRgb(cStops[cSel][1])
+    cHsv = Colour.rgbToHsv(rgb[0], rgb[1], rgb[2])
   }
   // Stops are stored 0..1 and shown in the units of the previewed LED's source, as mystic-sync's composer did:
   // degrees or load across its range, fan duty across its curve's range, and % of range for hottest/busiest/off.
@@ -486,23 +487,27 @@ Panel {
   }
   function select(i) {
     cSel = i
+    syncHsv()
     syncHexField()
     pushPreview()
   }
   function pushPreview() {
     if (service) service.preview(cLed, opened && activeTab === "compose" && cSel >= 0 && cStops[cSel] ? cStops[cSel][1] : "")
   }
-  function editStop(i, pos, color, fromHexInput) {
+  function editStop(i, pos, color, from) {   // from: "hex" (its field), "hsv" (the sliders), or neither
+    const recolour = cStops[i][1] !== color
     var s = cStops.slice()
     s[i] = [pos, color]
     cStops = s
-    if (!fromHexInput) syncHexField()
+    if (from !== "hex") syncHexField()
+    if (recolour && from !== "hsv" && i === cSel) syncHsv()
     pushPreview()
   }
   function setHsv(h, s, v) {
     if (cSel < 0 || !cStops[cSel]) return
+    cHsv = [h, s, v]
     var rgb = Colour.hsvToRgb(h, s, v)
-    editStop(cSel, cStops[cSel][0], Colour.hex(rgb[0], rgb[1], rgb[2]))
+    editStop(cSel, cStops[cSel][0], Colour.hex(rgb[0], rgb[1], rgb[2]), "hsv")
   }
   function addStopAt(pos) {
     if (cStops.length >= 8) return

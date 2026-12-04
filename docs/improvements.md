@@ -223,13 +223,17 @@ captures allowed; no CoolerControl writes needed. Test assertions may change for
    it, delete the palette, and check the scene chip stays with no warning.
    Built: the edit moved to `Settings.js` (`deletePalette`), so `tests/js/settings.test.js` runs it under Node and
    hands the settings it leaves to `parse_config`: every scene kept, no error. The panel can't be clicked from here,
-   so the live check is that it loads (`look plugin`, `qs log`) rather than the delete by hand.
+   so phase 14's scratch-shell check also calls the real `Panel.qml`'s `deletePalette` and reads what it saves.
 
-### 14. Composer sliders keep their values (about 20 min)
+### 14. Composer sliders keep their values (about 20 min) — done
 
 1. B4: the selected stop's H, S and V live in the panel's state. Picking a stop, the hex field and the swatches
    set them from the colour; the sliders set the colour from them.
    → verify: live, a `#000000` stop: raise H and S, then V, and get the picked hue.
+   Built: checked by loading `Panel.qml` in a scratch quickshell (as `omarchy agent look plugin` does, with a stub
+   bar) and moving the stops as the sliders do, each passing the other two values: before, black came out
+   `#ffffff` and grey `#800000`; after, `#00ffff` and `#400080`. The same run deletes a palette through the real
+   `deletePalette` and reads the saved entry (B2). The script stays outside the repo (`/tmp/trgb_qmltest`).
 
 ### 15. Docs and strings (about 15 min)
 
