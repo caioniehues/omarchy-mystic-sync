@@ -1,3 +1,5 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Controls
 import qs.Commons
@@ -5,30 +7,38 @@ import qs.Commons as Commons
 import qs.Ui
 
 // Thermal RGB: the bar icon shows the hottest temperature in the live case colour; the panel shows the readings and
-// owns the settings. The engine runs in Service.qml. IPC: omarchy-shell caio.thermal-rgb open|close|toggle
+// owns the settings. The engine runs in Service.qml.
+// IPC: omarchy-shell caio.thermal-rgb open|close|toggle|pause|resume|togglePause|lightsOff|status
 Panel {
   id: root
   moduleName: "caio.thermal-rgb"
   ipcTarget: "caio.thermal-rgb"
+  manageIpc: false
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
 
+  // What BarWidget gives a widget; Panel is not one.
+  readonly property bool vertical: bar ? bar.vertical : false
   readonly property var service: bar && bar.shell ? bar.shell.serviceFor(moduleName) : null
   readonly property var health: service ? service.health : ({})
   readonly property bool warn: !service || !service.healthy
-  readonly property color foregroundColor: bar ? bar.barForeground : Commons.Color.foreground
   readonly property color popupText: Commons.Color.popups.text
   readonly property color sliderTrackColor: Qt.rgba(popupText.r, popupText.g, popupText.b, 0.25)
   readonly property color subtleFill: Qt.rgba(popupText.r, popupText.g, popupText.b, 0.12)
 
   // The live case colour, typed as a colour so its channels can be read.
   readonly property color caseColour: service && !service.paused && !service.dark && service.caseColor !== ""
-    ? service.caseColor : foregroundColor
+    ? service.caseColor : barForeground
 
   // Pulled toward the bar text, so it stays readable on any theme.
-  readonly property color ink: Qt.rgba(caseColour.r * 0.72 + foregroundColor.r * 0.28,
-                                       caseColour.g * 0.72 + foregroundColor.g * 0.28,
-                                       caseColour.b * 0.72 + foregroundColor.b * 0.28, 1)
+  readonly property color ink: Qt.rgba(caseColour.r * 0.72 + barForeground.r * 0.28,
+                                       caseColour.g * 0.72 + barForeground.g * 0.28,
+                                       caseColour.b * 0.72 + barForeground.b * 0.28, 1)
+  readonly property string glyph: warn ? "󱑬" : "󰈐"
+  readonly property string hotText: !service || service.hot === null
+    ? "" : Commons.I18n.formatNumber(Math.round(service.hot)) + "°"
+  // A vertical bar stacks the temperature under the glyph, as the clock stacks its lines.
+  readonly property var verticalLines: hotText === "" ? [glyph] : [glyph, hotText]
 
   readonly property var problems: {
     var out = []
@@ -36,7 +46,7 @@ Panel {
     else if (!service.engineRunning) {
       out.push(strings.t("health.engine").arg(service.lastError !== "" ? service.lastError : strings.t("health.engine.crashed")))
     }
-    for (var key in health)
+    for (const key in health)
       if (health[key] !== "ok" && health[key] !== "defaults")
         out.push(strings.t("health." + key).arg(health[key]))
     if (service && service.resetError !== "")
@@ -54,8 +64,8 @@ Panel {
   function saveSettings(change) {
     if (!bar || !bar.shell || typeof bar.shell.updateEntryInline !== "function") return
     var entry = { id: moduleName }
-    for (var key in settings) if (key !== "id") entry[key] = settings[key]
-    for (var k in change) {
+    for (const key in settings) if (key !== "id") entry[key] = settings[key]
+    for (const k in change) {
       if (change[k] === undefined) delete entry[k]
       else entry[k] = change[k]
     }
@@ -67,6 +77,8 @@ Panel {
   readonly property var builtinPalettes: ["hue", "omarchy", "thermal", "ice-fire", "traffic", "violet"]
   readonly property var sourceList: ["fans", "gpu-curve", "cpu-temp", "gpu-temp", "cpu-load", "gpu-load", "hottest", "busiest", "off"]
   readonly property var headerList: ["JRAINBOW1", "JRAINBOW2", "JRGB1", "JRGB2"]
+  readonly property var boardRests: ["rainbow-wave", "color-shift", "breathing", "static"]
+  readonly property var gpuRests: ["rainbow", "runway", "color-cycle", "off"]
   // Colours that look the same on both fan models (README, "Mixed fan models").
   readonly property var matchedColors: ["#ff0000", "#00ff00", "#0000ff", "#5a00ff", "#b400ff", "#ff00ff"]
   readonly property int maxCustomPalettes: 12
@@ -125,16 +137,16 @@ Panel {
     if (f <= 0) return c0
     if (f >= 1) return c1
     if (space === "hsv") {
-      var a = rgbToHsv(c0[0], c0[1], c0[2]), b = rgbToHsv(c1[0], c1[1], c1[2])
+      const a = rgbToHsv(c0[0], c0[1], c0[2]), b = rgbToHsv(c1[0], c1[1], c1[2])
       if (a[1] < 1e-4) a[0] = b[0]; else if (b[1] < 1e-4) b[0] = a[0]
       return hsvToRgb(lerpAngle(a[0], b[0], f, 1), a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f)
     }
     if (space === "oklch") {
-      var la = rgbToOklab(c0), lb = rgbToOklab(c1)
-      var ca = Math.sqrt(la[1] * la[1] + la[2] * la[2]), cb = Math.sqrt(lb[1] * lb[1] + lb[2] * lb[2])
-      var ha = Math.atan2(la[2], la[1]), hb = Math.atan2(lb[2], lb[1])
+      const la = rgbToOklab(c0), lb = rgbToOklab(c1)
+      const ca = Math.sqrt(la[1] * la[1] + la[2] * la[2]), cb = Math.sqrt(lb[1] * lb[1] + lb[2] * lb[2])
+      let ha = Math.atan2(la[2], la[1]), hb = Math.atan2(lb[2], lb[1])
       if (ca < 1e-4) ha = hb; else if (cb < 1e-4) hb = ha
-      var L = la[0] + (lb[0] - la[0]) * f, C = ca + (cb - ca) * f, h = lerpAngle(ha, hb, f, 2 * Math.PI)
+      const L = la[0] + (lb[0] - la[0]) * f, C = ca + (cb - ca) * f, h = lerpAngle(ha, hb, f, 2 * Math.PI)
       return oklabToRgb(L, C * Math.cos(h), C * Math.sin(h))
     }
     return [c0[0] + (c1[0] - c0[0]) * f, c0[1] + (c1[1] - c0[1]) * f, c0[2] + (c1[2] - c0[2]) * f]
@@ -144,16 +156,16 @@ Panel {
     var space = pal && pal.space ? pal.space : "rgb"
     if (!stops || !stops.length) return "#000000"
     t = Math.max(0, Math.min(1, t))
-    for (var i = 1; i < stops.length; i++) {
+    for (let i = 1; i < stops.length; i++) {
       if (t <= stops[i][0]) {
-        var a = stops[i - 1], b = stops[i], f = b[0] === a[0] ? 0 : (t - a[0]) / (b[0] - a[0])
-        var rgb = blendRgb(parseRgb(a[1]), parseRgb(b[1]), f, space)
+        const a = stops[i - 1], b = stops[i], f = b[0] === a[0] ? 0 : (t - a[0]) / (b[0] - a[0])
+        const rgb = blendRgb(parseRgb(a[1]), parseRgb(b[1]), f, space)
         return hex(rgb[0], rgb[1], rgb[2])
       }
     }
     return stops[stops.length - 1][1]
   }
-  function paletteAt(x) { return sample(palettes[service ? service.palette : "hue"], x) }
+  function paletteAt(x) { return sample(palettes[service ? service.casePalette : "hue"], x) }
 
   // ---- popup navigation & composer state ----
   property string activeTab: "overview"   // "overview" | "compose" | "setup"
@@ -166,7 +178,7 @@ Panel {
   readonly property bool cMiddle: cSel > 0 && cSel < cStops.length - 1
   readonly property var cHsv: {
     if (cSel >= 0 && cSel < cStops.length && cStops[cSel]) {
-      var rgb = parseRgb(cStops[cSel][1])
+      const rgb = parseRgb(cStops[cSel][1])
       return rgbToHsv(rgb[0], rgb[1], rgb[2])
     }
     return [0, 1, 1]
@@ -178,8 +190,13 @@ Panel {
   readonly property string cUnit: cRange ? (cSource.indexOf("temp") >= 0 ? "temp" : "load")
     : (cSource === "fans" || cSource === "gpu-curve") ? "duty" : "range"
   readonly property var cSpan: cRange ? cRange : (cUnit === "duty" ? [service.floor, 100] : [0, 100])
+  // The lowest and highest reading the engine has seen for this source since it started.
+  readonly property var cSeen: cRange && service.seen[cSource] !== undefined ? service.seen[cSource] : null
+  function valueLabel(v) {
+    return strings.t("composer.unit." + cUnit).arg(Commons.I18n.formatNumber(Math.round(v)))
+  }
   function posLabel(p) {
-    return strings.t("composer.unit." + cUnit).arg(Commons.I18n.formatNumber(Math.round(cSpan[0] + p * (cSpan[1] - cSpan[0]))))
+    return valueLabel(cSpan[0] + p * (cSpan[1] - cSpan[0]))
   }
   function saveRange(lo, hi) {
     var ranges = JSON.parse(JSON.stringify(settings.ranges || {}))
@@ -231,7 +248,7 @@ Panel {
     if (cStops.length >= 8) return
     var p = Math.round(Math.max(0.02, Math.min(0.98, pos)) * 100) / 100
     var idx = cStops.length - 1
-    for (var k = 1; k < cStops.length; k++) {
+    for (let k = 1; k < cStops.length; k++) {
       if (p < cStops[k][0]) { idx = k; break }
     }
     var col = sample({ space: cSpace, stops: cStops }, p)
@@ -282,7 +299,7 @@ Panel {
   }
   onActiveTabChanged: {
     if (activeTab === "compose") {
-      if (service) loadPalette(service.palette, false)
+      if (service) loadPalette(service.casePalette, false)
     } else {
       select(-1)
     }
@@ -297,7 +314,25 @@ Panel {
     }
   }
 
-  Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
+
+  Commons.ShellIpc {
+    target: root.ipcTarget
+    function open(): void { root.open() }
+    function close(): void { root.close() }
+    function show(): void { root.open() }
+    function hide(): void { root.close() }
+    function toggle(): void { root.toggle() }
+    function pause(): string { root.saveSettings({ enabled: false }); return "ok" }
+    function resume(): string { root.saveSettings({ enabled: true }); return "ok" }
+    function togglePause(): string { root.saveSettings({ enabled: !root.setting("enabled", true) }); return "ok" }
+    function lightsOff(): string { root.saveSettings({ lightsOff: !root.setting("lightsOff", false) }); return "ok" }
+    function status(): string {
+      const s = root.service ? root.service.status : {}
+      return JSON.stringify({ enabled: s.enabled, cpu: s.cpu, gpu: s.gpu, cpu_load: s.cpu_load, gpu_load: s.gpu_load,
+                              case: s.case, gpu_led: s.gpu_led, lights_off: s.lights_off, health: s.health })
+    }
+  }
 
   WidgetButton {
     id: button
@@ -305,8 +340,10 @@ Panel {
     bar: root.bar
     foreground: root.ink
     active: root.warn
-    text: (root.warn ? "󱑬" : "󰈐") + (!root.bar || root.bar.vertical || !root.service || root.service.hot === null
-      ? "" : " " + Commons.I18n.formatNumber(Math.round(root.service.hot)) + "°")
+    text: root.vertical ? "" : root.glyph + (root.hotText === "" ? "" : " " + root.hotText)
+    labelVisible: !root.vertical
+    hasVisualContent: true
+    fixedHeight: root.vertical ? root.verticalLines.length * Style.bar.iconSlot : -1
     tooltipText: {
       if (!root.service || root.service.cpu === null || root.service.gpu === null)
         return strings.t("bar.tooltip.missing")
@@ -320,6 +357,23 @@ Panel {
     onPressed: function(mouseButton) {
       if (mouseButton === Qt.MiddleButton) root.saveSettings({ lightsOff: !(root.service && root.service.lightsOff) })
       else if (mouseButton !== Qt.RightButton) root.toggle()
+    }
+
+    Column {
+      visible: root.vertical
+      anchors.fill: parent
+      Repeater {
+        model: root.verticalLines
+        OpticalGlyph {
+          required property string modelData
+          width: button.width
+          height: Style.bar.iconSlot
+          text: modelData
+          fontFamily: button.fontFamily
+          fontSize: modelData.length > 3 ? button.fontSize * 0.9 : button.fontSize
+          color: root.warn ? button.activeColor : button.foreground
+        }
+      }
     }
   }
 
@@ -481,12 +535,12 @@ Panel {
                   ctx.strokeStyle = col
                   ctx.lineWidth = 1.6
                   ctx.beginPath()
-                  var started = false
-                  for (var i = 0; i < hist.length; i++) {
-                    var v = hist[i][idx]
+                  let started = false
+                  for (let i = 0; i < hist.length; i++) {
+                    const v = hist[i][idx]
                     if (v === null || v === undefined) { started = false; continue }
-                    var x = (i / Math.max(1, hist.length - 1)) * width
-                    var y = height - Math.max(0, Math.min(1, (v - lo) / (hi - lo))) * (height - 4) - 2
+                    const x = (i / Math.max(1, hist.length - 1)) * width
+                    const y = height - Math.max(0, Math.min(1, (v - lo) / (hi - lo))) * (height - 4) - 2
                     if (!started) { ctx.moveTo(x, y); started = true } else ctx.lineTo(x, y)
                   }
                   ctx.stroke()
@@ -498,7 +552,7 @@ Panel {
 
             // Palette colour scale with Case (bar) and GPU (dot) markers
             Item {
-              id: scale
+              id: paletteScale
               width: parent.width
               height: Style.space(10)
               readonly property real casePos: Math.max(0, Math.min(1, root.service ? root.service.progress : 0))
@@ -510,18 +564,18 @@ Panel {
                   model: 48
                   Rectangle {
                     required property int index
-                    width: scale.width / 48
-                    height: scale.height
+                    width: paletteScale.width / 48
+                    height: paletteScale.height
                     color: root.paletteAt((index + 0.5) / 48)
                   }
                 }
               }
               Rectangle {
                 width: Style.space(2)
-                height: scale.height + Style.space(4)
+                height: paletteScale.height + Style.space(4)
                 y: -Style.space(2)
                 color: root.popupText
-                x: (LayoutMirroring.enabled ? 1 - scale.casePos : scale.casePos) * (scale.width - width)
+                x: (LayoutMirroring.enabled ? 1 - paletteScale.casePos : paletteScale.casePos) * (paletteScale.width - width)
                 Behavior on x { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
               }
               Rectangle {
@@ -529,11 +583,11 @@ Panel {
                 width: Style.space(6)
                 height: Style.space(6)
                 radius: width / 2
-                y: scale.height - height / 2
+                y: paletteScale.height - height / 2
                 color: root.service && root.service.gpuColor !== "" ? root.service.gpuColor : root.popupText
                 border.color: root.popupText
                 border.width: 1
-                x: (LayoutMirroring.enabled ? 1 - scale.gpuPos : scale.gpuPos) * (scale.width - width)
+                x: (LayoutMirroring.enabled ? 1 - paletteScale.gpuPos : paletteScale.gpuPos) * (paletteScale.width - width)
                 Behavior on x { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
               }
             }
@@ -624,7 +678,7 @@ Panel {
                 Rectangle {
                   id: chip
                   required property string modelData
-                  readonly property bool current: root.service && root.service.palette === modelData
+                  readonly property bool current: root.service && root.service.casePalette === modelData
                   width: Style.space(104)
                   height: chipLabel.implicitHeight + Style.space(14)
                   radius: Style.cornerRadius
@@ -846,7 +900,7 @@ Panel {
                       var lo = root.cStops[stopHandle.index - 1][0] + 0.01
                       var hi = root.cStops[stopHandle.index + 1][0] - 0.01
                       if (lo <= hi) {
-                        var clamped = Math.round(Math.max(lo, Math.min(hi, frac)) * 100) / 100
+                        const clamped = Math.round(Math.max(lo, Math.min(hi, frac)) * 100) / 100
                         if (clamped !== root.cStops[stopHandle.index][0])
                           root.editStop(stopHandle.index, clamped, root.cStops[stopHandle.index][1])
                       }
@@ -889,6 +943,7 @@ Panel {
 
             // Selected stop HSV editor + hex + fan-matched swatches
             Column {
+              id: stopEditor
               visible: root.cSel >= 0 && root.cSel < root.cStops.length
               width: parent.width
               spacing: Style.space(6)
@@ -905,7 +960,7 @@ Panel {
                   font.pixelSize: Style.font.bodySmall
                   text: strings.t("composer.stop")
                     .arg(Commons.I18n.formatNumber(root.cSel + 1))
-                    .arg(root.posLabel(parent.parent.stop[0]))
+                    .arg(root.posLabel(stopEditor.stop[0]))
                 }
                 ButtonGroup {
                   options: [
@@ -1005,7 +1060,7 @@ Panel {
                 TextField {
                   id: hexField
                   width: Style.space(96)
-                  text: parent.parent.stop[1]
+                  text: stopEditor.stop[1]
                   foreground: root.popupText
                   font.family: Style.font.family
                   font.pixelSize: Style.font.body
@@ -1025,6 +1080,7 @@ Panel {
                 Repeater {           // known to match on both fan models
                   model: root.matchedColors
                   Rectangle {
+                    id: swatch
                     required property string modelData
                     anchors.verticalCenter: parent.verticalCenter
                     width: Style.space(20)
@@ -1036,7 +1092,7 @@ Panel {
                     MouseArea {
                       anchors.fill: parent
                       cursorShape: Qt.PointingHandCursor
-                      onClicked: root.editStop(root.cSel, root.cStops[root.cSel][0], parent.modelData)
+                      onClicked: root.editStop(root.cSel, root.cStops[root.cSel][0], swatch.modelData)
                     }
                   }
                 }
@@ -1062,6 +1118,28 @@ Panel {
                 value: root.cRange ? Math.round(root.cRange[1]) : 100
                 foreground: root.popupText
                 onModified: function(v) { root.saveRange(root.cRange[0], v) }
+              }
+            }
+            Row {
+              visible: root.cSeen !== null
+              spacing: Style.space(8)
+              Text {
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                color: Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.7)
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                text: root.cSeen ? strings.t("composer.seen").arg(root.valueLabel(root.cSeen[0])).arg(root.valueLabel(root.cSeen[1])) : ""
+              }
+              Button {
+                anchors.verticalCenter: parent.verticalCenter
+                text: strings.t("composer.use_seen")
+                bordered: true
+                foreground: root.popupText
+                onClicked: {
+                  const lo = Math.floor(root.cSeen[0])
+                  root.saveRange(lo, Math.max(lo + 1, Math.ceil(root.cSeen[1])))
+                }
               }
             }
             Text {
@@ -1091,7 +1169,7 @@ Panel {
                 text: strings.t("composer.duplicate")
                 bordered: true
                 foreground: root.popupText
-                onClicked: if (root.service) root.loadPalette(root.service.palette, true)
+                onClicked: if (root.service) root.loadPalette(root.service.casePalette, true)
               }
               Button {
                 text: strings.t("composer.save")
@@ -1240,6 +1318,7 @@ Panel {
             Repeater {
               model: root.headerList
               Item {
+                id: headerRow
                 required property string modelData
                 width: parent.width
                 height: routeGroup.implicitHeight
@@ -1250,7 +1329,7 @@ Panel {
                   color: root.popupText
                   font.family: Style.font.family
                   font.pixelSize: Style.font.bodySmall
-                  text: parent.modelData
+                  text: headerRow.modelData
                 }
                 ButtonGroup {
                   id: routeGroup
@@ -1260,10 +1339,49 @@ Panel {
                     { value: "gpu", label: strings.t("popup.gpu_led") },
                     { value: "off", label: strings.t("setup.route.off") }
                   ]
-                  value: root.service && root.service.headers[parent.modelData] ? root.service.headers[parent.modelData] : "case"
+                  value: root.service && root.service.headers[headerRow.modelData] ? root.service.headers[headerRow.modelData] : "case"
                   foreground: root.popupText
                   fontFamily: Style.font.family
-                  onChanged: function(v) { root.saveHeader(parent.modelData, v) }
+                  onChanged: function(v) { root.saveHeader(headerRow.modelData, v) }
+                }
+              }
+            }
+
+            Text {
+              textFormat: Text.PlainText
+              color: root.popupText
+              font.family: Style.font.family
+              font.pixelSize: Style.font.bodySmall
+              font.bold: true
+              text: strings.t("setup.rest")
+            }
+            Flow {
+              width: parent.width
+              spacing: Style.space(4)
+              Repeater {
+                model: root.boardRests
+                Button {
+                  required property string modelData
+                  text: strings.t("setup.rest.board." + modelData)
+                  bordered: true
+                  foreground: root.popupText
+                  selected: root.service && root.service.restBoard === modelData
+                  onClicked: root.saveSettings({ restBoard: modelData })
+                }
+              }
+            }
+            Flow {
+              width: parent.width
+              spacing: Style.space(4)
+              Repeater {
+                model: root.gpuRests
+                Button {
+                  required property string modelData
+                  text: strings.t("setup.rest.gpu." + modelData)
+                  bordered: true
+                  foreground: root.popupText
+                  selected: root.service && root.service.restGpu === modelData
+                  onClicked: root.saveSettings({ restGpu: modelData })
                 }
               }
             }

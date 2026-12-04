@@ -1,5 +1,4 @@
 import QtQuick
-import Quickshell
 import Quickshell.Io
 import qs.Commons as Commons
 
@@ -32,13 +31,17 @@ Item {
   readonly property var ranges: status.ranges !== undefined ? status.ranges : ({})
   readonly property real floor: status.floor !== undefined ? Number(status.floor) : 30
   readonly property var headers: status.headers !== undefined ? status.headers : ({})
+  readonly property var seen: status.seen !== undefined ? status.seen : ({})
+  readonly property string restBoard: status.rest_board !== undefined ? String(status.rest_board) : "rainbow-wave"
+  readonly property string restGpu: status.rest_gpu !== undefined ? String(status.rest_gpu) : "rainbow"
   readonly property string boardInfo: status.board_info !== undefined ? String(status.board_info) : ""
   readonly property bool lightsOff: Boolean(status.lights_off)
   readonly property int brightness: status.brightness !== undefined ? Number(status.brightness) : 100
   readonly property string ambientDim: status.ambient_dim !== undefined ? String(status.ambient_dim) : ""
   readonly property string caseSource: status.case_source !== undefined ? String(status.case_source) : "fans"
   readonly property string gpuSource: status.gpu_source !== undefined ? String(status.gpu_source) : "gpu-curve"
-  readonly property string palette: status.palette !== undefined ? String(status.palette) : "hue"
+  // Not "palette": every Item has one.
+  readonly property string casePalette: status.palette !== undefined ? String(status.palette) : "hue"
   readonly property string gpuPalette: status.gpu_palette !== undefined ? String(status.gpu_palette) : ""
   readonly property string effect: status.effect !== undefined ? String(status.effect) : "solid"
   readonly property var health: status.health !== undefined ? status.health : ({})
@@ -50,7 +53,7 @@ Item {
   // "defaults" only means CoolerControl's config was unreadable, which the engine covers for.
   readonly property bool healthy: {
     if (resetError !== "") return false
-    for (var key in health)
+    for (const key in health)
       if (health[key] !== "ok" && health[key] !== "defaults") return false
     return engineRunning
   }
@@ -88,7 +91,7 @@ Item {
   }
   function sendConfig() {
     var msg = { cmd: "config" }
-    for (var key in config) if (key !== "cmd") msg[key] = config[key]
+    for (const key in config) if (key !== "cmd") msg[key] = config[key]
     if (engine.running) engine.write(JSON.stringify(msg) + "\n")
   }
 
@@ -140,10 +143,10 @@ Item {
   function readStatus(line) {
     if (line.length > 16384) return
     try {
-      var next = JSON.parse(line)
+      const next = JSON.parse(line)
       if (!next || typeof next !== "object") return
       if (next.palettes !== undefined) {
-        var pj = JSON.stringify(next.palettes)
+        const pj = JSON.stringify(next.palettes)
         if (pj !== _palettesJson) {
           _palettesJson = pj
           palettes = next.palettes
