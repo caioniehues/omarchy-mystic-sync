@@ -11,3 +11,9 @@ The five default labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready
 ### Domain docs
 
 Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+
+### Docs and tools
+
+Live docs: `README.md` (behaviour), `NOTES.md` (this machine), `GLOSSARY.md` (terms), `docs/nitro-glow.md` (the GPU LED chip). `docs/review*.md`, `docs/improvements.md` and `docs/fan-curve-overhaul.md` are dated records: read them for history, and keep them as written.
+
+`scripts/check` runs every check; the pre-commit hook runs it too. `./engine.py --cc-state` prints CoolerControl's live state.
