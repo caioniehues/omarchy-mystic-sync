@@ -28,6 +28,7 @@ import queue
 import threading
 import tomllib
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -35,10 +36,21 @@ SYS = "/sys"
 DEV = "/dev"
 PROC = "/proc"
 COOLERCONTROL_CONFIG = "/etc/coolercontrol/config.toml"
+COOLERCONTROL_MODES = "/etc/coolercontrol/modes.json"
 COOLERCONTROL_API = "http://127.0.0.1:11987"
 CC_TOKEN = os.path.expanduser("~/.config/caio.thermal-rgb/coolercontrol-token")  # outside the plugin folder
 CC_STATE = os.path.expanduser("~/.local/state/caio.thermal-rgb")
 IDENTIFY_SECONDS = 4  # how long Identify runs a fan flat out
+# The board's headers by what they cool, as CoolerControl's profile generator names the kinds.
+ROLES = {"cpu": ("fan1", "fan2"), "intake": ("fan3",), "exhaust": ("fan4", "fan5", "fan6")}
+ROLE_KINDS = {"cpu": "CpuCooler", "intake": "CaseIntake", "exhaust": "CaseExhaust"}
+ROLE_LABELS = {"cpu": "CPU cooler", "intake": "Intake", "exhaust": "Exhaust"}   # in copied profile names
+PRESETS = ("Silent", "Balanced", "Performance")
+# The Function fields a role's tuning sets: (type, lowest, highest); bool fields have no range.
+TUNE_FIELDS = {"response_delay": (int, 0, 60), "deviance": (float, 0, 10), "only_downward": (bool,),
+               "duty_maximum": (int, 1, 100), "step_size_max_decreasing": (int, 0, 100),
+               "bypass_min_at_extremes": (bool,)}
+STANDARD_FIELDS = ("response_delay", "deviance", "only_downward")
 TAU_RISE = 0.07  # seconds for the colour to cover 63 % of a rise: heat shows at once (mystic-sync's 0.5 a tick at 20 Hz)
 TAU_FALL = 1.0   # ... and of a fall: cooling drifts (mystic-sync's 0.05 a tick)
 FPS = 30      # frame rate while the colour or effect is moving
@@ -55,7 +67,7 @@ I2C_SMBUS_READ, I2C_SMBUS_BYTE_DATA = 1, 2
 NITRO_BUS = "AMDGPU DM i2c OEM bus"
 NITRO_CARD = ("0x1da2", "0xd475")  # PCI subsystem of the RX 7800 XT Nitro+: don't write to another card's chip
 
-SOURCES = ("fans", "gpu-curve", "cpu-temp", "gpu-temp", "cpu-load", "gpu-load", "hottest", "busiest", "off")
+SOURCES = ("fans", "cpu-fans", "exhaust-fans", "max-fans", "gpu-curve", "cpu-temp", "gpu-temp", "cpu-load", "gpu-load", "hottest", "busiest", "off")
 EFFECTS = ("solid", "breathe", "wave", "dual")
 SPACES = ("oklch", "hsv", "rgb")
 RANGES = {"cpu-temp": (40, 90), "gpu-temp": (40, 100), "cpu-load": (0, 100), "gpu-load": (0, 100)}
@@ -176,10 +188,20 @@ def cpu_load(prev, cur):
     return 100 * (1 - (cur[0] - prev[0]) / (cur[1] - prev[1]))
 
 
-def source_level(source, s, floor, gpu_curve, ranges=RANGES):
-    """0..1 for a source from a sensors() reading (with "cpu_load" added), or None when unreadable or off."""
+def source_level(source, s, floor, gpu_curve, ranges=RANGES, role_ranges=None):
+    """0..1 for a source from a sensors() reading (with "cpu_load" added), or None when unreadable or off.
+    role_ranges are each role's (lowest, highest) duty, from chain_range: cpu-fans and exhaust-fans span that."""
     if source == "fans":
         return None if s["intake_pwm"] is None else level(s["intake_pwm"] * 100 / 255, floor)
+    if source in ("cpu-fans", "exhaust-fans"):
+        role = source.split("-")[0]
+        fan = s["fans"][int(ROLES[role][0][3:]) - 1] if len(s["fans"]) == 6 else {"duty": None}
+        lo, hi = (role_ranges or {}).get(role) or (floor, 100)
+        return None if fan["duty"] is None else min(1.0, max(0.0, (fan["duty"] - lo) / max(1.0, hi - lo)))
+    if source == "max-fans":
+        levels = [v for p in ("cpu-fans", "fans", "exhaust-fans")
+                  if (v := source_level(p, s, floor, gpu_curve, ranges, role_ranges)) is not None]
+        return max(levels, default=None)
     if source == "gpu-curve":
         return None if s["gpu"] is None else level(interp(gpu_curve, s["gpu"]), floor)
     if source == "off":
@@ -227,11 +249,12 @@ def resolve_chains(config, cpu_model=None):
     profiles = {p.get("uid"): p for p in config.get("profiles", [])}
     board = next((uid for uid, name in names.items() if name == "nct6687"), None)
     assigned = {fan: s.get("profile_uid") for fan, s in config.get("device-settings", {}).get(board, {}).items()}
+    sensors = {c.get("id"): c for c in config.get("custom_sensors", [])}
 
     def graphs(uid, depth=0):
         p = profiles.get(uid, {})
         if p.get("p_type") == "Graph":
-            src = p.get("temp_source", {})
+            src = smoothed_source(p.get("temp_source", {}), names, sensors)
             sensor = (names.get(src.get("device_uid")), src.get("temp_name"))
             source = "gpu" if sensor == ("amdgpu", "temp2") else "cpu" if sensor == (cpu_model, "temp1") else None
             return [{"source": source, "points": [(float(t), float(d)) for t, d in p["speed_profile"]]}]
@@ -258,6 +281,103 @@ def resolve_chains(config, cpu_model=None):
     return chains
 
 
+def smoothed_source(src, names, sensors):
+    """The sensor a curve reads through a smoothing custom sensor (EMA or time average of one source), else src."""
+    if names.get(src.get("device_uid")) != "Custom Sensors":
+        return src
+    c = sensors.get(src.get("temp_name"), {})
+    srcs = c.get("sources", [])
+    if c.get("cs_type") in ("ExponentialMovingAvg", "TimeAverage") and len(srcs) == 1 and "temp_source" in srcs[0]:
+        return srcs[0]["temp_source"]
+    return src
+
+
+def chain_range(chain):
+    """(lowest, highest) duty a chain can ask for: its curves' ends, mixed by Max, then its overlay offset; or None."""
+    if not chain or not chain["graphs"]:
+        return None
+    lo = max(min(d for _, d in g["points"]) for g in chain["graphs"])
+    hi = max(max(d for _, d in g["points"]) for g in chain["graphs"])
+    if chain["offset"]:
+        lo, hi = (min(100.0, max(0.0, d + interp(chain["offset"], d))) for d in (lo, hi))
+    return lo, hi
+
+
+def role_settings(config, cpu_model=None):
+    """What each role runs by, for Setup's FANS section: {role: {"function": its TUNE_FIELDS, "smoothing": EMA seconds
+    or 0, "offset": its overlay's static offset or None, "range": [lowest, highest] duty, "profile"}}, from its first
+    header's first curve."""
+    names = config.get("devices", {})
+    profiles = {p.get("uid"): p for p in config.get("profiles", [])}
+    functions = {f.get("uid"): f for f in config.get("functions", [])}
+    sensors = {c.get("id"): c for c in config.get("custom_sensors", [])}
+    chains = resolve_chains(config, cpu_model)
+
+    def first_graph(uid, depth=0):
+        p = profiles.get(uid, {})
+        if p.get("p_type") == "Graph" or depth >= 4:
+            return p
+        return next((g for m in p.get("member_profile_uids", []) if (g := first_graph(m, depth + 1)).get("p_type") == "Graph"), {})
+
+    out = {}
+    for role, fans in ROLES.items():
+        chain = chains.get(fans[0])
+        if not chain:
+            continue
+        graph = first_graph(chain["uid"])
+        fn = functions.get(graph.get("function_uid"), {})
+        src = graph.get("temp_source", {})
+        ema = sensors.get(src.get("temp_name"), {}) if smoothed_source(src, names, sensors) is not src else {}
+        rng = chain_range(chain)
+        out[role] = {"function": {k: fn.get(k) for k in TUNE_FIELDS},
+                     "smoothing": ema.get("time_window_seconds", 0) if ema.get("cs_type") == "ExponentialMovingAvg" else 0,
+                     "offset": chain["offset"][0][1] if chain["offset"] and len(chain["offset"]) == 1 else None,
+                     "range": list(rng) if rng else None, "profile": chain["profile"]}
+    return out
+
+
+def draft_level(chain, graphs, offset, source, temps, role):
+    """The 0..1 a LED following source would show at temps if a header in role ran these curves instead, or None
+    when that LED doesn't follow the role (or the draft can't be read)."""
+    follows = {"fans": "intake", "gpu-curve": "intake", "cpu-fans": "cpu", "exhaust-fans": "exhaust"}.get(source)
+    if follows != role and source != "max-fans":
+        return None
+    try:
+        draft = dict(chain, graphs=[dict(g, points=[(float(t), float(d)) for t, d in pts])
+                                    for g, pts in zip(chain["graphs"], graphs, strict=True)],
+                     offset=None if offset is None else [(float(d), float(o)) for d, o in offset])
+        lo, hi = chain_range(draft)
+    except (TypeError, ValueError):
+        return None
+    if source == "gpu-curve":
+        gpu = next((g["points"] for g in draft["graphs"] if g["source"] == "gpu"), None)
+        return None if gpu is None or temps["gpu"] is None else level(interp(gpu, temps["gpu"]), lo)
+    duty = chain_duty(draft, temps)
+    if duty is None:
+        return None
+    return level(duty, lo) if source == "fans" else min(1.0, max(0.0, (duty - lo) / max(1.0, hi - lo)))
+
+
+def load_roles(cpu_model, path=COOLERCONTROL_CONFIG):
+    """role_settings for CoolerControl's config, or {} when it can't be read."""
+    try:
+        with open(path, "rb") as f:
+            return role_settings(tomllib.load(f), cpu_model)
+    except (OSError, tomllib.TOMLDecodeError, KeyError, TypeError, ValueError, AttributeError):
+        return {}
+
+
+def active_mode(path=COOLERCONTROL_MODES):
+    """The name of CoolerControl's active Mode, from its world-readable modes.json, or ""."""
+    try:
+        with open(path) as f:
+            modes = json.load(f)
+        uid = modes.get("current_active_mode")
+        return next((m.get("name", "") for m in modes.get("modes", []) if isinstance(m, dict) and m.get("uid") == uid), "")
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
 def load_chains(cpu_model, path=COOLERCONTROL_CONFIG):
     """resolve_chains for CoolerControl's config, or {} when it can't be read (health.curves says so already)."""
     try:
@@ -267,60 +387,142 @@ def load_chains(cpu_model, path=COOLERCONTROL_CONFIG):
         return {}
 
 
-def plan_edit(profiles, assigned, fan, graphs, offset, label, new_uid):
-    """The CoolerControl writes that give one header new curves: [("put" | "post", profile, the uid it replaces or
-    copies) ..., ("assign", fan, uid)].
-    graphs are the header's curves in resolve_chains order, offset its overlay's (duty, offset) points or None. A
-    profile that changes is edited in place when no other header reaches it, else copied for this one, members first;
-    a Mix or Overlay is copied too when a member it holds was. Raises ValueError for points CoolerControl would refuse."""
-    def reach(uid, depth=0):
-        p = profiles.get(uid, {})
-        below = p.get("member_profile_uids", []) if depth < 4 else []
-        return {uid}.union(*(reach(m, depth + 1) for m in below))
+def plan_change(profiles, assigned, fans, graph_fn, offset, label, new_uid):
+    """The CoolerControl writes that change what some headers run: [("put" | "post", profile, the uid it replaces or
+    copies) ..., ("assign", fan, uid) ...]. graph_fn(graph profile) gives each curve under the headers as it should be;
+    offset, when not None, is the new (duty, offset) points of the overlay each header is assigned. A profile that
+    changes is edited in place when no other header reaches it, else copied for these, members first; a Mix or Overlay
+    is copied too when a member it holds was."""
+    fans = set(fans)
     users = {}
     for f, uid in assigned.items():
-        for u in reach(uid):
+        for u in _reach(profiles, uid):
             users.setdefault(u, set()).add(f)
+    ops, done = [], {}
+
+    def rebuild(uid, depth=0):
+        if (uid, depth == 0) in done:
+            return done[uid, depth == 0]
+        p = profiles[uid]
+        if p.get("p_type") == "Graph":
+            new = graph_fn(p)
+        elif p.get("p_type") in ("Mix", "Overlay") and depth < 4:
+            new = dict(p, member_profile_uids=[rebuild(m, depth + 1) for m in p["member_profile_uids"]])
+            if depth == 0 and p["p_type"] == "Overlay" and offset is not None:
+                new["offset_profile"] = [[int(round(d)), int(round(o))] for d, o in offset]
+        else:
+            new = p
+        out = uid
+        if new != p and users.get(uid, set()) <= fans:
+            ops.append(("put", new, uid))
+        elif new != p:
+            new = dict(new, uid=new_uid(), name=f"{p['name']} · {label}")
+            ops.append(("post", new, uid))   # with the profile it copies
+            out = new["uid"]
+        done[uid, depth == 0] = out
+        return out
+
+    for fan in sorted(fans):
+        top = rebuild(assigned[fan])
+        if top != assigned[fan]:
+            ops.append(("assign", fan, top))
+    return ops
+
+
+def plan_edit(profiles, assigned, fan, graphs, offset, label, new_uid):
+    """plan_change for one header given its curves' points: graphs are its curves in resolve_chains order, offset its
+    overlay's (duty, offset) points or None. Raises ValueError for points CoolerControl would refuse."""
     for points in graphs:
         if (len(points) < 2 or any(not 0 <= d <= 100 or not 0 <= t <= 150 for t, d in points)
                 or any(b[0] <= a[0] for a, b in zip(points, points[1:]))):
             raise ValueError("a curve needs 2 or more points, rising in temperature, at 0-100 %")
     if offset is not None and (not offset or any(not 0 <= d <= 100 or not -100 <= o <= 100 for d, o in offset)):
         raise ValueError("an offset is 0-100 % against -100 to 100 points")
-    unplaced, ops = list(graphs), []
+    unplaced = list(graphs)
 
-    def rebuild(uid, depth=0):
-        p = profiles[uid]
-        if p.get("p_type") == "Graph":
-            if not unplaced:
-                raise ValueError("more curves under this header than were sent")
-            points = [[float(t), int(round(d))] for t, d in unplaced.pop(0)]
-            changed = points != [[float(t), int(d)] for t, d in p["speed_profile"]]
-            new = dict(p, speed_profile=points, temp_min=min(points[0][0], p.get("temp_min", points[0][0])),
-                       temp_max=max(points[-1][0], p.get("temp_max", points[-1][0])))
-        elif p.get("p_type") in ("Mix", "Overlay") and depth < 4:
-            members = [rebuild(m, depth + 1) for m in p["member_profile_uids"]]
-            new = dict(p, member_profile_uids=members)
-            if depth == 0 and p["p_type"] == "Overlay" and offset is not None:
-                new["offset_profile"] = [[int(round(d)), int(round(o))] for d, o in offset]
-            changed = new != p
-        else:
-            return uid
-        if not changed:
-            return uid
-        if users.get(uid, set()) <= {fan}:
-            ops.append(("put", new, uid))
-            return uid
-        new.update(uid=new_uid(), name=f"{p['name']} · {label}")
-        ops.append(("post", new, uid))   # with the profile it copies
-        return new["uid"]
+    def place(p):
+        if not unplaced:
+            raise ValueError("more curves under this header than were sent")
+        points = [[float(t), int(round(d))] for t, d in unplaced.pop(0)]
+        if points == [[float(t), int(d)] for t, d in p["speed_profile"]]:
+            return p
+        return dict(p, speed_profile=points, temp_min=min(points[0][0], p.get("temp_min", points[0][0])),
+                    temp_max=max(points[-1][0], p.get("temp_max", points[-1][0])))
 
-    top = rebuild(assigned[fan])
+    ops = plan_change(profiles, assigned, [fan], place, offset, label, new_uid)
     if unplaced:
         raise ValueError("fewer curves under this header than were sent")
-    if top != assigned[fan]:
-        ops.append(("assign", fan, top))
     return ops
+
+
+def plan_tune(profiles, functions, sensors, assigned, devices, fans, fields, smoothing, label, new_uid):
+    """The writes that give a role's curves new Function fields (TUNE_FIELDS) and, when smoothing is not None, an EMA
+    of that many seconds on the sensor they read (0: the sensor itself). Ops are plan_change's, after any
+    ("post_sensor", sensor) and ("put_function" | "post_function", function). A function only these headers use is
+    changed in place, else copied. Raises ValueError for values CoolerControl would refuse."""
+    for k, v in fields.items():
+        spec = TUNE_FIELDS.get(k)
+        if spec is None or type(v) not in ((bool,) if spec[0] is bool else (int, float)) or (
+                spec[0] is not bool and not spec[1] <= v <= spec[2]):
+            raise ValueError(f"{k} must be " + ("true or false" if spec and spec[0] is bool else
+                                                f"{spec[1]}-{spec[2]}" if spec else "a known setting"))
+    if smoothing is not None and (type(smoothing) is not int or not 0 <= smoothing <= 300):
+        raise ValueError("smoothing is 0-300 seconds")
+    fans = set(fans)
+    graphs, ops = [], []
+
+    def collect(uid, depth=0):
+        p = profiles.get(uid, {})
+        if p.get("p_type") == "Graph" and uid not in graphs:
+            graphs.append(uid)
+        for m in p.get("member_profile_uids", []) if depth < 4 else []:
+            collect(m, depth + 1)
+    for f in sorted(fans):
+        collect(assigned[f])
+    if not graphs:
+        raise ValueError("these fans have no curve to tune")
+
+    fn_uid = None
+    base = functions.get(profiles[graphs[0]].get("function_uid", "0"), functions.get("0", {}))
+    new = dict(base, **{k: TUNE_FIELDS[k][0](v) for k, v in fields.items()})
+    if any(k in fields for k in STANDARD_FIELDS):
+        new["f_type"] = "Standard"
+    if new != base or any(profiles[g].get("function_uid") != base.get("uid") for g in graphs):
+        users = {p["uid"] for p in profiles.values() if p.get("function_uid") == base.get("uid")}
+        reached = {f for f, uid in assigned.items() for g in users if g in _reach(profiles, uid)}
+        if base.get("uid") not in ("0", None) and reached <= fans and users <= set(graphs):
+            if new != base:
+                ops.append(("put_function", new, base["uid"]))
+        else:
+            new = dict(new, uid=new_uid(), name=f"{base.get('name', 'Function')} · {label}")
+            ops.append(("post_function", new, base.get("uid")))
+            fn_uid = new["uid"]
+
+    cs_device = next((uid for uid, name in devices.items() if name == "Custom Sensors"), None)
+
+    def graph_fn(p):
+        out = dict(p) if fn_uid is None else dict(p, function_uid=fn_uid)
+        if smoothing is not None:
+            src = smoothed_source(p.get("temp_source", {}), devices, sensors)
+            if smoothing:
+                if cs_device is None:
+                    raise ValueError("CoolerControl has no Custom Sensors device to smooth through")
+                sid = f"Auto EMA {src['temp_name']} {smoothing}s"
+                if sid not in sensors and not any(op[0] == "post_sensor" and op[1]["id"] == sid for op in ops):
+                    ops.insert(0, ("post_sensor", {"id": sid, "cs_type": "ExponentialMovingAvg", "metric": "Temp",
+                                                   "time_window_seconds": smoothing, "children": [], "parents": [],
+                                                   "sources": [{"temp_source": dict(src), "weight": 1}]}, None))
+                src = {"temp_name": sid, "device_uid": cs_device}
+            out["temp_source"] = dict(src)
+        return out
+
+    return ops + plan_change(profiles, assigned, fans, graph_fn, None, label, new_uid)
+
+
+def _reach(profiles, uid, depth=0):
+    """A profile's uid and every member under it, through Mix and Overlay."""
+    below = profiles.get(uid, {}).get("member_profile_uids", []) if depth < 4 else []
+    return {uid}.union(*(_reach(profiles, m, depth + 1) for m in below))
 
 
 class CCError(Exception):
@@ -338,8 +540,10 @@ class CoolerControl:
         self.api, self.token_path = api, token_path
         self.snapshot_path = os.path.join(state_dir, "cc-snapshot.json")
         self.identify_path = os.path.join(state_dir, "identify.json")
-        self.state = {"auth": "none", "busy": False, "error": "", "identify": "",
-                      "snapshot": os.path.exists(self.snapshot_path)}
+        self.hold_path = os.path.join(state_dir, "hold.json")
+        self.state = {"auth": "none", "busy": False, "error": "", "identify": "", "mode": "",
+                      "snapshot": os.path.exists(self.snapshot_path),
+                      "hold": {r: h["duty"] for r, h in self.held().items()}}
         self.jobs = queue.Queue()
         if start:
             threading.Thread(target=self.work, daemon=True).start()
@@ -427,47 +631,189 @@ class CoolerControl:
             json.dump(data, f)
         os.replace(path + ".tmp", path)
 
-    def _apply(self, fan, graphs, offset, label):
+    def everything(self):
+        """CoolerControl's profiles, functions and custom sensors by id, the devices by uid, and the board's headers."""
         board, assigned = self.board()
-        profiles = {p["uid"]: p for p in self.request("GET", "/profiles")["profiles"]}
-        ops = plan_edit(profiles, assigned, fan, graphs, offset, label, lambda: str(uuid.uuid4()))
-        fresh = not os.path.exists(self.snapshot_path)
-        if fresh and ops:
-            self.save(self.snapshot_path, {"profiles": list(profiles.values()), "assigned": assigned, "created": []})
-        try:
-            for i, op in enumerate(ops):
-                if op[0] == "assign":
-                    self.request("PUT", f"/devices/{board}/settings/{op[1]}/profile", {"profile_uid": op[2]})
-                    continue
-                self.request("POST" if op[0] == "post" else "PUT", "/profiles", op[1])
-                if op[0] == "post":
-                    with open(self.snapshot_path) as f:
-                        snap = json.load(f)
-                    self.save(self.snapshot_path, dict(snap, created=snap["created"] + [op[1]["uid"]]))
-        except CCError:
-            if fresh and i == 0:   # nothing changed: there is nothing to restore
-                os.unlink(self.snapshot_path)
-            raise
+        return {"board": board, "assigned": assigned,
+                "profiles": {p["uid"]: p for p in self.request("GET", "/profiles")["profiles"]},
+                "functions": {f["uid"]: f for f in self.request("GET", "/functions")["functions"]},
+                "sensors": {c["id"]: c for c in self.request("GET", "/custom-sensors")["custom_sensors"]},
+                "devices": self.request("GET", "/devices")["devices"]}
 
-    def _restore(self):
+    def held(self):
+        try:
+            with open(self.hold_path) as f:
+                return json.load(f)
+        except FileNotFoundError:
+            return {}
+
+    def change(self, now, ops, into_mode=True):
+        """Runs plan ops, saving the snapshot first (what Restore puts back) and each thing created into it. With
+        into_mode, a Thermal RGB Mode that is active takes the new assignments, so switching back to it keeps them."""
+        if self.held():
+            raise CCError("release the held fans first")
+        if not ops:
+            return
+        fresh = self.snapshot(now)
+        routes = {"post_sensor": ("POST", "/custom-sensors", "sensors", "id"),
+                  "post_function": ("POST", "/functions", "functions", "uid"), "put_function": ("PUT", "/functions", None, None),
+                  "post": ("POST", "/profiles", "profiles", "uid"), "put": ("PUT", "/profiles", None, None)}
+        for i, op in enumerate(ops):
+            try:
+                if op[0] == "assign":
+                    self.request("PUT", f"/devices/{now['board']}/settings/{op[1]}/profile", {"profile_uid": op[2]})
+                    continue
+                method, path, kind, key = routes[op[0]]
+                self.request(method, path, op[1])
+            except CCError:
+                if fresh and i == 0:   # nothing changed: there is nothing to restore
+                    os.unlink(self.snapshot_path)
+                raise
+            if kind:
+                self.created(kind, op[1][key])
+        if into_mode:
+            self.save_mode()
+
+    def created(self, kind, uid):
         with open(self.snapshot_path) as f:
             snap = json.load(f)
+        snap["created"][kind].append(uid)
+        self.save(self.snapshot_path, snap)
+
+    def save_mode(self):
+        active = self.request("GET", "/modes-active").get("current_mode_uid")
+        with open(self.snapshot_path) as f:
+            ours = json.load(f)["created"]["modes"]
+        if active in ours:
+            self.request("PUT", f"/modes/{active}/settings")
+
+    def _apply(self, fan, graphs, offset, label):
+        now = self.everything()
+        self.change(now, plan_edit(now["profiles"], now["assigned"], fan, graphs, offset, label, lambda: str(uuid.uuid4())))
+
+    def _tune(self, role, fields, smoothing):
+        if role not in ROLES or not isinstance(fields, dict):
+            raise ValueError("unknown fan role")
+        now = self.everything()
+        devices = {d["uid"]: d["name"] for d in now["devices"]}
+        self.change(now, plan_tune(now["profiles"], now["functions"], now["sensors"], now["assigned"], devices,
+                                   ROLES[role], fields, smoothing, ROLE_LABELS[role], lambda: str(uuid.uuid4())))
+
+    def _pressure(self, pressure):
+        """Positive pressure: the exhaust fans run this many points below the intake curve (negative: above it)."""
+        if type(pressure) is not int or not -50 <= pressure <= 50:
+            raise ValueError("pressure is -50 to 50 points")
+        now = self.everything()
+        self.change(now, plan_change(now["profiles"], now["assigned"], ROLES["exhaust"], lambda p: p, [(50, -pressure)],
+                                     ROLE_LABELS["exhaust"], lambda: str(uuid.uuid4())))
+
+    def _preset(self, cpu, case):
+        """CoolerControl's own Silent / Balanced / Performance profiles for the CPU cooler and the case fans, kept as a
+        Mode named for the pair: generated and saved the first time, switched to after that."""
+        if cpu not in PRESETS or case not in PRESETS:
+            raise ValueError("a preset is Silent, Balanced or Performance")
+        if self.held():
+            raise CCError("release the held fans first")
+        name = f"Thermal RGB \u00b7 CPU {cpu} \u00b7 Case {case}"
+        mode = next((m for m in self.request("GET", "/modes")["modes"] if m["name"] == name), None)
+        now = self.everything()
+        if mode is not None:
+            self.snapshot(now)
+            self.request("POST", f"/modes-active/{mode['uid']}")
+            self.state = dict(self.state, mode=name)
+            return
+        devices = now["devices"]
+        cpu_uid = next(d["uid"] for d in devices if d.get("type") == "CPU")
+        gpu_uid = next(d["uid"] for d in devices if d.get("type") == "GPU" and d["name"] == "amdgpu")
+        proposal = self.request("POST", "/profiles/generate", {
+            "assignments": [{"device_uid": now["board"], "channel_name": f, "kind": ROLE_KINDS[role]}
+                            for role, fans in ROLES.items() for f in fans],
+            "key_temps": {"cpu": {"temp_name": "temp1", "device_uid": cpu_uid},
+                          "gpu": {"temp_name": "temp2", "device_uid": gpu_uid}},
+            "global_preset": case,
+            "preset_overrides": [] if cpu == case else [{"kind": "CpuCooler", "preset": cpu}]})
+        ops = ([("post_sensor", c, None) for c in proposal["custom_sensors"]]
+               + [("post_function", f, None) for f in proposal["functions"]]
+               + [("post", p, None) for p in proposal["profiles"]]
+               + [("assign", a["channel_name"], a["profile_uid"]) for a in proposal["assignments"]
+                  if a["device_uid"] == now["board"] and now["assigned"].get(a["channel_name"]) != a["profile_uid"]])
+        self.snapshot(now)
+        self.change(now, ops, into_mode=False)
+        made = self.request("POST", "/modes", {"name": name})   # from the settings now, and made active
+        self.created("modes", made["uid"])
+        self.state = dict(self.state, mode=name)
+
+    def snapshot(self, now):
+        """Saves what Restore puts back, unless a snapshot is kept already; True when this made it."""
+        if os.path.exists(self.snapshot_path):
+            return False
+        active = self.request("GET", "/modes-active").get("current_mode_uid")
+        self.save(self.snapshot_path, {"profiles": list(now["profiles"].values()),
+                                       "functions": list(now["functions"].values()),
+                                       "sensors": list(now["sensors"].values()), "assigned": now["assigned"],
+                                       "mode": active, "created": {"profiles": [], "functions": [], "sensors": [], "modes": []}})
+        return True
+
+    def _hold(self, role, duty):
+        """Runs a role's fans at a fixed duty until released, kept in hold.json so a restart doesn't lose their curves."""
+        if role not in ROLES:
+            raise ValueError("unknown fan role")
+        if type(duty) is not int or not 20 <= duty <= 100:
+            raise ValueError("a held speed is 20-100 %")
         board, assigned = self.board()
-        now = {p["uid"]: p for p in self.request("GET", "/profiles")["profiles"]}
-        for p in snap["profiles"]:
-            if p["uid"] in now and now[p["uid"]] != p:
-                self.request("PUT", "/profiles", p)
+        held = self.held()
+        before = held.get(role, {}).get("fans") or {f: assigned[f] for f in ROLES[role]}
+        self.save(self.hold_path, dict(held, **{role: {"board": board, "duty": duty, "fans": before}}))
+        for f in ROLES[role]:
+            self.request("PUT", f"/devices/{board}/settings/{f}/manual", {"speed_fixed": duty})
+        self.state = dict(self.state, hold={r: h["duty"] for r, h in self.held().items()})
+
+    def _release(self, role):
+        held = self.held()
+        if role not in held:
+            return
+        for f, uid in held[role]["fans"].items():
+            self.request("PUT", f"/devices/{held[role]['board']}/settings/{f}/profile", {"profile_uid": uid})
+        rest = {r: h for r, h in held.items() if r != role}
+        if rest:
+            self.save(self.hold_path, rest)
+        else:
+            os.unlink(self.hold_path)
+        self.state = dict(self.state, hold={r: h["duty"] for r, h in rest.items()})
+
+    def _restore(self):
+        for role in list(self.held()):
+            self._release(role)
+        with open(self.snapshot_path) as f:
+            snap = json.load(f)
+        now = self.everything()
+        modes = {m["uid"] for m in self.request("GET", "/modes")["modes"]}
+        if snap["mode"] in modes:
+            self.request("POST", f"/modes-active/{snap['mode']}")
+        for kind, path in (("sensors", "/custom-sensors"), ("functions", "/functions"), ("profiles", "/profiles")):
+            key = "id" if kind == "sensors" else "uid"
+            for item in snap[kind]:
+                if item[key] in now[kind] and now[kind][item[key]] != item:
+                    self.request("PUT", path, item)
         for fan, uid in snap["assigned"].items():
-            if assigned.get(fan) != uid:
-                self.request("PUT", f"/devices/{board}/settings/{fan}/profile", {"profile_uid": uid})
-        for uid in reversed(snap["created"]):   # a copied Mix before the copied parts it holds
-            if uid in now:
-                self.request("DELETE", f"/profiles/{uid}")
+            if now["assigned"].get(fan) != uid:
+                self.request("PUT", f"/devices/{now['board']}/settings/{fan}/profile", {"profile_uid": uid})
+        for uid in snap["created"]["modes"]:
+            if uid in modes:
+                self.request("DELETE", f"/modes/{uid}")
+        # A copied Mix before the copied parts it holds, profiles before the functions and sensors they use.
+        for kind, path in (("profiles", "/profiles"), ("functions", "/functions"), ("sensors", "/custom-sensors")):
+            for uid in reversed(snap["created"][kind]):
+                if uid in now[kind]:
+                    self.request("DELETE", f"{path}/{urllib.parse.quote(uid, safe='')}")
         os.unlink(self.snapshot_path)
+        self.state = dict(self.state, mode="")
 
     def _identify(self, fan):
         if not re.fullmatch(r"fan[1-6]", str(fan)):
             raise ValueError("unknown fan header")
+        if self.held():
+            raise CCError("release the held fans first")
         board, assigned = self.board()
         self.save(self.identify_path, {"board": board, "fan": fan, "uid": assigned[fan]})
         try:
@@ -1345,6 +1691,7 @@ def run(board, gpu_led):
                       if line.startswith("model name")), None)
     config_mtime, floor, gpu_curve, curves_ok = refresh_curves(object(), DEFAULT_FLOOR, DEFAULT_GPU_CURVE, False)
     chains, chains_mtime, lag_counts = {}, object(), {}
+    roles, role_ranges, mode = {}, {}, ""
     cc, cc_at, cc_plan = CoolerControl(), 0.0, None
     cc.submit("recover")   # an Identify the last engine left running flat out
     labels = {}
@@ -1379,14 +1726,18 @@ def run(board, gpu_led):
             config_mtime, floor, gpu_curve, curves_ok = refresh_curves(config_mtime, floor, gpu_curve, curves_ok)
             if chains_mtime != config_mtime:
                 chains, chains_mtime = load_chains(cpu_model), config_mtime
+                roles = load_roles(cpu_model)
+                role_ranges = {r: chain_range(chains.get(f[0])) for r, f in ROLES.items()}
+            mode = active_mode()
         if now >= sense_at:
             s, sense_at = sensors(), now + SENSE
             labels = {f"fan{i}": f["label"] for i, f in enumerate(s["fans"], 1)}
             s["cpu_load"], prev_stat = cpu_load(prev_stat, s["cpu_stat"]), s["cpu_stat"]
             seen = widen(seen, s)
-            target = v if (v := source_level(cfg["caseSource"], s, floor, gpu_curve, cfg["ranges"])) is not None else target
-            gpu_target = (v if (v := source_level(cfg["gpuSource"], s, floor, gpu_curve, cfg["ranges"])) is not None
-                          else gpu_target)
+            target = (v if (v := source_level(cfg["caseSource"], s, floor, gpu_curve, cfg["ranges"], role_ranges))
+                      is not None else target)
+            gpu_target = (v if (v := source_level(cfg["gpuSource"], s, floor, gpu_curve, cfg["ranges"], role_ranges))
+                          is not None else gpu_target)
             dpms.ensure_connected(now)
 
         ambient_dim = ""
@@ -1447,7 +1798,7 @@ def run(board, gpu_led):
                       "cpu_load": None if s["cpu_load"] is None else round(s["cpu_load"]), "gpu_load": s["gpu_load"],
                       "fans": [dict(f, stalled=f["label"] in stopped)
                                for f in fan_status(s["fans"], chains, {"cpu": s["cpu"], "gpu": s["gpu"]}, lag_counts)],
-                      "gpu_fan": s["gpu_fan"], "cc": cc.state, "cc_plan": cc_plan,
+                      "gpu_fan": s["gpu_fan"], "cc": dict(cc.state, mode=mode), "cc_plan": cc_plan, "roles": roles,
                       "case": hexcolour(rgb), "gpu_led": hexcolour(gpu_rgb),
                       "x": round(x, 3), "gpu_x": round(gx, 3), "enabled": cfg["enabled"],
                       "dark": dark, "screens_off": dpms.dark, "lights_off": cfg["lightsOff"],
@@ -1528,6 +1879,28 @@ def run(board, gpu_led):
                     status_at = 0.0
                 elif cmd == "cc_restore":
                     cc.submit("restore")
+                elif cmd == "cc_preset":
+                    cc.submit("preset", msg.get("cpu"), msg.get("case"))
+                elif cmd == "cc_tune" and msg.get("role") in ROLES:
+                    cc.submit("tune", msg["role"], msg.get("fields") or {}, msg.get("smoothing"))
+                elif cmd == "cc_pressure":
+                    cc.submit("pressure", msg.get("pressure"))
+                elif cmd == "cc_hold" and msg.get("role") in ROLES:
+                    cc.submit("hold", msg["role"], msg.get("duty"))
+                elif cmd == "cc_release" and msg.get("role") in ROLES:
+                    cc.submit("release", msg["role"])
+                elif cmd == "cc_preview" and chains.get(msg.get("fan")) and isinstance(msg.get("graphs"), list):
+                    fan = msg["fan"]
+                    role = next(r for r, fans in ROLES.items() if fan in fans)
+                    temps = {"cpu": s["cpu"], "gpu": s["gpu"]} if s else {"cpu": None, "gpu": None}
+                    for led, src_key, pal in (("case", "caseSource", cfg["palette"]),
+                                              ("gpu", "gpuSource", cfg["gpuPalette"] or cfg["palette"])):
+                        lv = draft_level(chains[fan], msg["graphs"], msg.get("offset"), cfg[src_key], temps, role)
+                        if lv is not None:   # the case LED first: one LED previews at a time
+                            sweep = None
+                            preview = (led, led_colour(cfg[src_key], lv, cfg, pal, theme_stops))
+                            preview_until = time.monotonic() + PREVIEW_TTL
+                            break
                 elif cmd == "sweep":
                     parsed = _parse_stops(msg.get("stops"))
                     sp = msg.get("space", "oklch")
