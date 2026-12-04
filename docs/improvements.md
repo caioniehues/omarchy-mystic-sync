@@ -163,12 +163,15 @@ Times are for the agent doing the work, verification included.
    Built: checked on the wire (`dumpcap -i usbmon6`): after `alert_test`, 0x53 frames alternate full red and black
    every 0.5 s for 5 s, then the palette colour returns; one critical notification at the start, one low at the end.
 
-### 9. Gauge effect (about 1 h)
+### 9. Gauge effect (about 1 h) — done
 
 1. New effect `gauge`: LEDs 1–8 of each fan ring light up to the level in the level's colour, the last one partly
    (smooth fill), the rest of 1–8 off. LEDs 9–12 (only fans 1–3 have them) stay in the level colour. Slot math in
    the existing JRAINBOW1 range (slots 2–41).
    → verify: tests on the slot array at levels 0, 0.5 and 1; by eye on the fans, with a sweep.
+   Built: a sweep (Compose → Sweep test) draws the gauge at the sweep's level; a single colour preview still lights
+   every LED. Checked on the wire: slots 2–9 fill and empty with the sweep, 10–13 stay in the colour. Not yet checked
+   by eye on the fans.
 
 ### 10. Lighting scenes (about 2 h)
 

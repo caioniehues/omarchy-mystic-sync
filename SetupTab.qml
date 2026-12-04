@@ -74,6 +74,27 @@ Column {
   PanelSeparator { foreground: tab.widget.popupText }
 
   SectionHeader {
+    icon: "󰥛"
+    text: tab.strings.t("setup.effect")
+  }
+  ChoiceGrid {
+    strings: tab.strings
+    columns: 2
+    values: tab.widget.effectList
+    labelPrefix: "setup.effect."
+    current: tab.widget.service ? tab.widget.service.effect : "solid"
+    onPicked: function(v) { tab.widget.saveSettings({ effect: v }) }
+  }
+  PlainText {
+    width: parent.width
+    wrapMode: Text.WordWrap
+    color: Qt.rgba(tab.widget.popupText.r, tab.widget.popupText.g, tab.widget.popupText.b, 0.7)
+    text: tab.strings.t("setup.effect_note." + (tab.widget.service ? tab.widget.service.effect : "solid"))
+  }
+
+  PanelSeparator { foreground: tab.widget.popupText }
+
+  SectionHeader {
     icon: "󰏤"
     text: tab.strings.t("setup.rest_board")
   }

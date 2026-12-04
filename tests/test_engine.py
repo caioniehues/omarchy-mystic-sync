@@ -1018,6 +1018,22 @@ class Outputs(unittest.TestCase):
         dark = engine.render_case_slots("solid", (255, 255, 255), 1.0, 100, True)
         self.assertEqual(dark, [(0, 0, 0)] * 240)
 
+    def test_gauge_fills_leds_one_to_eight_up_to_the_level(self):
+        red, off = (255, 0, 0), (0, 0, 0)
+        empty = engine.render_case_slots("gauge", red, 0.0, 100, False)
+        self.assertEqual((empty[:2], empty[2:10], set(empty[10:])), ([red, red], [off] * 8, {red}))
+        half = engine.render_case_slots("gauge", red, 0.5, 100, False)
+        self.assertEqual((half[2:6], half[6:10], half[10:14]), ([red] * 4, [off] * 4, [red] * 4))
+        self.assertEqual(engine.render_case_slots("gauge", red, 1.0, 100, False), [red] * 240)
+        part = engine.render_case_slots("gauge", red, 0.5625, 100, False)   # 4.5 LEDs: the fifth at half brightness
+        self.assertEqual((part[5], part[6], part[7]), (red, engine.gamma_scale(red, 50), off))
+
+    def test_a_sweep_draws_the_gauge_but_a_colour_preview_lights_every_led(self):
+        sweep = engine.render_case_slots("gauge", (0, 0, 255), 0.0, 100, False, ("both", (0, 255, 0), 0.25))
+        self.assertEqual(sweep[2:6], [(0, 255, 0)] * 2 + [(0, 0, 0)] * 2)
+        self.assertEqual(engine.render_case_slots("gauge", (0, 0, 255), 0.0, 100, False, ("case", (0, 255, 0))),
+                         [(0, 255, 0)] * 240)
+
 
 class Screens(unittest.TestCase):
     def hypr(self, monitors):

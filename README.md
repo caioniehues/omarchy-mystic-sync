@@ -176,7 +176,7 @@ In the widget's settings (stored in `shell.json` with the bar entry):
 | `gpuSource` | what the GPU LED follows | `gpu-curve` |
 | `palette` | case palette name (`hue`, `omarchy`, `thermal`, `ice-fire`, `traffic`, `violet`, or custom) | `hue` |
 | `gpuPalette` | independent GPU palette name, or `""` to follow `palette` | `""` |
-| `effect` | case fan effect (`solid`) | `solid` |
+| `effect` | case fan effect: `solid` (every LED), `gauge` (LEDs 1–8 of each fan fill up with the level) | `solid` |
 | `brightness` | 0–100 % (gamma-corrected on case, hardware `0x3E` on GPU) | `100` |
 | `lightsOff` | keep LEDs dark even while screens are on (also middle-click bar icon) | `false` |
 | `restBoard` | the fans while paused, during the screensaver and after the engine stops: `rainbow-wave`, `color-shift`, `breathing`, `static` (the last two in the theme accent) | `rainbow-wave` |
@@ -203,7 +203,9 @@ Invalid settings fall back to the defaults and show as a warning in the popup.
 - **The fans share one LED stream.** The six intake fans are on a parallel
   splitter: every fan gets the same data from LED 1, so per-fan colours are
   impossible. Fans 1–3 have 10–12 LEDs, fans 4–6 have 8–9 (checked by eye,
-  NOTES.md). `solid` fills all 240 slots with one colour.
+  NOTES.md). `solid` fills all 240 slots with one colour; `gauge` lights LEDs 1–8
+  (slots 2–9) up to the level, the last one partly, and keeps the rest in the
+  level's colour. A sweep test draws the gauge too.
 - **Mixed fan models render colours differently.** Fans 4–6 have a much
   stronger blue. Pure red, green, blue, blue-violet, purple and magenta match on
   both; anything mixing green, or red with a little blue, comes out bluer on

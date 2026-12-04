@@ -67,7 +67,8 @@ NITRO_CARD = ("0x1da2", "0xd475")  # PCI subsystem of the RX 7800 XT Nitro+: don
 
 SOURCES = ("fans", "cpu-fans", "gpu-curve", "cpu-temp", "gpu-temp", "cpu-load", "gpu-load", "hottest", "busiest", "off")
 FAN_HEADERS = {"fans": "fan3", "cpu-fans": "fan1"}   # the header whose duty each one follows
-EFFECTS = ("solid",)
+EFFECTS = ("solid", "gauge")
+GAUGE_LEDS = 8   # gauge fills LEDs 1-8 of every fan (slots 2-9; fans 1-3 also have LEDs 9-12, kept lit)
 SPACES = ("oklch", "hsv", "rgb")
 RANGES = {"cpu-temp": (40, 90), "gpu-temp": (40, 100), "cpu-load": (0, 100), "gpu-load": (0, 100)}
 # The board's own effects for when the engine steps back: MSI_MODE_* values from OpenRGB 1.1's MSIMotherboardCommon.h.
@@ -1188,12 +1189,21 @@ def outputs(case_rgb, gpu_rgb, brightness, dark, preview):
 
 
 def render_case_slots(effect, case_rgb, x, brightness, dark, preview=None):
-    """Build 240 per-LED RGB tuples for Mystic Light report 0x53."""
+    """Build 240 per-LED RGB tuples for Mystic Light report 0x53. preview is ("case"|"gpu"|"both", rgb) on every LED,
+    or a sweep's (led, rgb, level), drawn as the effect draws a level.
+
+    Every fan gets the same stream from slot 2 (NOTES.md), so gauge's LEDs are slots 2-9 on all six fans at once."""
     if dark or brightness <= 0:
         return [(0, 0, 0)] * 240
     if preview and preview[0] in ("case", "both"):
-        return [gamma_scale(preview[1], brightness)] * 240
-    return [gamma_scale(case_rgb, brightness)] * 240
+        if len(preview) < 3:
+            return [gamma_scale(preview[1], brightness)] * 240
+        case_rgb, x = preview[1], preview[2]
+    slots = [gamma_scale(case_rgb, brightness)] * 240
+    if effect == "gauge":   # lit up to the level, the last LED partly, the rest of 1-8 off
+        slots[2:2 + GAUGE_LEDS] = [gamma_scale(case_rgb, brightness * min(1.0, max(0.0, x * GAUGE_LEDS - i)))
+                                   for i in range(GAUGE_LEDS)]
+    return slots
 
 
 def _hypr_query(cmd, runtime=None):
@@ -1732,7 +1742,7 @@ def run(board, gpu_led):
             else:
                 phase = elapsed / (SWEEP_DURATION / 2.0)
                 pos = phase if phase <= 1.0 else 2.0 - phase
-                active_preview = (sweep["led"], palette_colour(sweep["stops"], pos, sweep["space"]))
+                active_preview = (sweep["led"], palette_colour(sweep["stops"], pos, sweep["space"]), pos)
         elif preview and now > preview_until:
             preview = None
             active_preview = None

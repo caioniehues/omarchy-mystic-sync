@@ -80,9 +80,11 @@ Panel {
   readonly property var palettes: service ? service.palettes : ({})
   readonly property var paletteNames: Object.keys(palettes)
   // The engine's lists (engine.py LISTS), empty until it first reports.
-  readonly property var lists: service ? service.lists : ({ sources: [], palettes: [], board_rests: [], gpu_rests: [], max_palettes: 0 })
+  readonly property var lists: service ? service.lists
+    : ({ sources: [], effects: [], palettes: [], board_rests: [], gpu_rests: [], max_palettes: 0 })
   readonly property var builtinPalettes: lists.palettes
   readonly property var sourceList: lists.sources
+  readonly property var effectList: lists.effects
   readonly property var boardRests: lists.board_rests
   readonly property var gpuRests: lists.gpu_rests
   // Colours that look the same on both fan models (README, "Mixed fan models").

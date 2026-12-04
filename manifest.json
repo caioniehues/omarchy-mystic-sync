@@ -33,7 +33,7 @@
       { "key": "gpuSource", "type": "enum", "label": "GPU LED follows", "options": ["fans", "cpu-fans", "gpu-curve", "cpu-temp", "gpu-temp", "cpu-load", "gpu-load", "hottest", "busiest", "off"], "defaultValue": "gpu-curve" },
       { "key": "palette", "type": "string", "label": "Case palette", "defaultValue": "hue", "description": "hue, omarchy, thermal, ice-fire, traffic, violet, or a palette made in the widget's composer." },
       { "key": "gpuPalette", "type": "string", "label": "GPU palette", "defaultValue": "", "description": "Leave empty to share the case palette, or name another palette." },
-      { "key": "effect", "type": "enum", "label": "Case effect", "options": ["solid"], "defaultValue": "solid", "description": "solid: one colour on every LED." },
+      { "key": "effect", "type": "enum", "label": "Case effect", "options": ["solid", "gauge"], "defaultValue": "solid", "description": "solid: one colour on every LED. gauge: LEDs 1–8 of each fan fill up to the level; the rest stay in the level's colour." },
       { "key": "brightness", "type": "integer", "label": "Brightness (%)", "min": 0, "max": 100, "step": 5, "defaultValue": 100 },
       { "key": "lightsOff", "type": "boolean", "label": "Lights off", "defaultValue": false, "description": "Keep case and GPU LEDs off even while the screens are on." },
       { "key": "restBoard", "type": "enum", "label": "Fans while paused", "options": ["rainbow-wave", "color-shift", "breathing", "static"], "defaultValue": "rainbow-wave", "description": "The board's own effect while paused, while Omarchy's screensaver runs and after the engine stops. breathing and static use the theme accent." },

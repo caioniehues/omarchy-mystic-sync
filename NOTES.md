@@ -55,7 +55,8 @@ Machine: MSI B650 GAMING PLUS WIFI (MS-7E26), Ryzen 5 7600X, Sapphire RX 7800 XT
 - Board table entry for 0x7E26 (`MSIMotherboard185Controller.cpp`; in the binary at vaddr `0x8a4e80`): 0 on-board,
   0 JPIPE, 2 JRGB, zone set JRGB1, JRGB2, JRAINBOW1, JRAINBOW2, per-LED Direct.
 - The 240 slots of report 0x53 are: 0 JRGB1, 1 JRGB2, 2–41 JRAINBOW1 (40), 42–81 JRAINBOW2 (40), 82–201 JCORSAIR.
-  Slots 2–41 red lit every fan; slots 2–41 black with the rest white left them dark. `HEADERS` in `engine.py`.
+  Slots 2–41 red lit every fan; slots 2–41 black with the rest white left them dark. Slot 2 is LED 1 of every fan
+  (`render_case_slots` in `engine.py`; the `HEADERS` routing table was cut).
 
 ### Firmware and the other reports
 - Output report `01 B0` + `CC`×62, then read 64 B: byte 2 is the APROM version as two nibbles; `01 B6` gives LDROM
