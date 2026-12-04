@@ -57,7 +57,16 @@ RANGES = {"cpu-temp": (40, 90), "gpu-temp": (40, 100), "cpu-load": (0, 100), "gp
 # (NOTES.md); with slots 0-1 and 42+ white the fans stayed dark, so nothing visible hangs off the other three here.
 HEADERS = {"JRGB1": (0, 1), "JRGB2": (1, 1), "JRAINBOW1": (2, 40), "JRAINBOW2": (42, 40)}
 ROUTES = ("case", "gpu", "off")
-RESTING_EFFECT = 0x1A  # MSI_MODE_RAINBOW_WAVE (OpenRGB MSIMotherboardCommon.h): the board's own animation while paused
+# The board's own effects for when the engine steps back: MSI_MODE_* values from OpenRGB 1.1's MSIMotherboardCommon.h.
+# OpenRGB offers breathing and static with a per-LED colour only, so those take the theme accent.
+BOARD_RESTS = {"rainbow-wave": 0x1A, "color-shift": 0x16, "breathing": 0x02, "static": 0x01}
+COLOURED_RESTS = ("breathing", "static")
+# The Nitro chip's own modes, as register writes: its speed registers first with TRIXX's defaults, which a power
+# cut probably resets too, then the mode (docs/nitro-glow.md).
+GPU_RESTS = {"rainbow": ((0x15, 100), (0x10, 0)), "runway": ((0x11, 30), (0x12, 1), (0x10, 1)),
+             "color-cycle": ((0x13, 2), (0x10, 2)), "off": ((0x10, 7),)}
+SCREENSAVER_COMM = "omarchy-screens"  # /usr/lib/omarchy-screensaver/omarchy-screensaver, cut to 15 characters
+STALL_TICKS = 3  # status seconds at 0 rpm before a driven fan counts as stopped, so a spin-up isn't flagged
 MEDIA_CLASSES = ("mpv", "vlc", "celluloid", "totem", "firefox", "chromium", "google-chrome",
                  "brave-browser", "zen", "librewolf", "freetube", "kodi", "jellyfinmediaplayer")
 
@@ -90,6 +99,8 @@ DEFAULT_CONFIG = {
     "palettes": {},
     "ranges": {k: list(v) for k, v in RANGES.items()},
     "headers": dict.fromkeys(HEADERS, "case"),
+    "restBoard": "rainbow-wave",
+    "restGpu": "rainbow",
 }
 MAX_PALETTES = 12     # keeps the status line under Service.qml's 8 KB limit
 PREVIEW_TTL = 3.0     # Service.qml refreshes a preview every second; a stale one is dropped
@@ -176,6 +187,25 @@ def smooth(x, target, dt):
     if x is None:
         return target
     return x + (target - x) * (1 - math.exp(-dt / (TAU_RISE if target > x else TAU_FALL)))
+
+
+def widen(seen, s):
+    """The lowest and highest value of each ranged reading so far, for the composer's "Use seen range"."""
+    out = dict(seen)
+    for src, key in (("cpu-temp", "cpu"), ("gpu-temp", "gpu"), ("cpu-load", "cpu_load"), ("gpu-load", "gpu_load")):
+        if (v := s[key]) is not None:
+            lo, hi = out.get(src, (v, v))
+            out[src] = [min(lo, v), max(hi, v)]
+    return out
+
+
+def stalled(fans, counts, floor):
+    """Labels of fans at 0 rpm for STALL_TICKS calls in a row while driven at the curves' floor or more (a fan at 0 %
+    duty may be stopped on purpose); counts carries the runs between calls."""
+    for f in fans:
+        driven = f["rpm"] == 0 and f["duty"] and f["duty"] >= floor
+        counts[f["label"]] = counts.get(f["label"], 0) + 1 if driven else 0
+    return [label for label, n in counts.items() if n >= STALL_TICKS]
 
 
 def load_curves(path=COOLERCONTROL_CONFIG):
@@ -362,6 +392,12 @@ def parse_config(msg):
             cfg["effect"] = msg["effect"]
         else:
             errors.append("effect must be one of " + ", ".join(EFFECTS))
+    for key, looks in (("restBoard", BOARD_RESTS), ("restGpu", GPU_RESTS)):
+        if key in msg:
+            if msg[key] in looks:
+                cfg[key] = msg[key]
+            else:
+                errors.append(f"{key} must be one of " + ", ".join(looks))
     for key in ("brightness", "nightBrightness"):
         if key in msg:
             b = msg[key]
@@ -447,13 +483,13 @@ def render_case_slots(effect, case_rgb, gpu_rgb, x, t, brightness, dark, preview
     if effect == "breathe":
         phase = 0.5 + 0.5 * math.sin(t * (1.5 + 4.0 * x))
         return [gamma_scale(case_rgb, brightness * (0.35 + 0.65 * phase))] * 240
-    if effect == "wave":
+    if effect == "wave":  # a 12-LED ring: fans 1-3 have 10-12 LEDs, 4-6 have 8-9 (NOTES.md)
         head = t * (4.0 + 12.0 * x)
         ring = []
-        for i in range(16):
-            wave = 0.5 + 0.5 * math.cos(2 * math.pi * (i - head) / 16.0)
+        for i in range(12):
+            wave = 0.5 + 0.5 * math.cos(2 * math.pi * (i - head) / 12.0)
             ring.append(gamma_scale(case_rgb, brightness * (0.25 + 0.75 * wave)))
-        return ring * 15
+        return ring * 20
     if effect == "dual":
         c_case = gamma_scale(case_rgb, brightness)
         c_gpu = gamma_scale(gpu_rgb, brightness)
@@ -511,10 +547,16 @@ def media_fullscreen(runtime=None):
 
 def night_light_active():
     """True when hyprsunset is running (checked via /proc without spawning a subprocess)."""
-    for path in glob.glob(f"{PROC}/[0-9]*/comm"):
-        if read(path) == "hyprsunset":
-            return True
-    return False
+    return running("hyprsunset")
+
+
+def screensaver_active():
+    """True while Omarchy's screensaver runs (shell.json idle.screensaver)."""
+    return running(SCREENSAVER_COMM)
+
+
+def running(comm):
+    return any(read(path) == comm for path in glob.glob(f"{PROC}/[0-9]*/comm"))
 
 
 class HyprDpms:
@@ -614,14 +656,19 @@ def enable_packet():
     return bytes(p)
 
 
-def resting_packet():
-    """Report 0x52 that leaves every zone on the board's own Rainbow wave in rainbow colours, as OpenRGB's SetMode
-    does zone by zone. Byte 184 (save to flash) stays 0."""
+def resting_packet(effect=BOARD_RESTS["rainbow-wave"], rgb=None):
+    """Report 0x52 that leaves every zone on one of the board's own effects, as OpenRGB's SetMode does zone by zone:
+    in rainbow colours, or in rgb with each zone's colour flag kept. Byte 184 (save to flash) stays 0."""
     p = bytearray(enable_packet())
     for o in (1, 11, 21, 31, 42, 64, 74, *range(84, 184, 10)):
-        p[o] = RESTING_EFFECT
-        p[o + 8] &= 0x7F                                  # colour flag bit 7 off: rainbow, not the zone's colour
-    p[53] = RESTING_EFFECT                                # JCORSAIR, whose flags sit elsewhere
+        p[o] = effect
+        if rgb:
+            p[o + 1:o + 4] = bytes(rgb)
+        else:
+            p[o + 8] &= 0x7F                              # colour flag bit 7 off: rainbow, not the zone's colour
+    p[53] = effect                                        # JCORSAIR, whose flags sit elsewhere
+    if rgb:
+        p[54:57] = bytes(rgb)
     return bytes(p)
 
 
@@ -671,7 +718,7 @@ class MysticLight:
     def __init__(self):
         self.fd, self.last, self.sent_at, self.retry_at, self.state, self.reset_error = (
             None, None, 0.0, 0.0, "missing", "")
-        self.info = ""
+        self.info, self.rested, self.look = "", None, (BOARD_RESTS["rainbow-wave"], None)
 
     def find(self):
         for d in sorted(glob.glob(f"{SYS}/class/hidraw/hidraw*")):
@@ -682,6 +729,7 @@ class MysticLight:
     def open(self):
         self.close()
         self.retry_at = time.monotonic() + self.RETRY
+        self.rested = None
         d = self.find()
         if not d:
             self.state = "missing"
@@ -716,15 +764,23 @@ class MysticLight:
         return os.read(self.fd, 64) if select.select([self.fd], [], [], 0.5)[0] else None
 
     def rest(self):
-        """Leave the board on its own Rainbow wave (paused or stopping); the next frame re-enables per-LED mode.
+        """Leave the board on its own effect in self.look, (MSI mode, rgb or None for rainbow colours): paused, screensaver
+        or stopping. The next frame re-enables per-LED mode, and a new look reopens the board to send it.
 
         Sent twice, as MSI's app does and as it was checked on the MS-7E26."""
-        if self.fd is None:
+        if self.rested == self.look:
             return
+        if self.fd is None:
+            if time.monotonic() < self.retry_at:
+                return
+            self.open()
+            if self.fd is None:
+                return
         try:
             for _ in range(2):
-                self._send(resting_packet())
+                self._send(resting_packet(*self.look))
                 time.sleep(0.05)
+            self.rested = self.look
         except OSError:
             self.state = "error"
         self.close()
@@ -808,10 +864,8 @@ class NitroGlow:
     """Sapphire Nitro Glow V3 GPU LED (i2c 0x28): mode register, hardware brightness, and R/G/B."""
     ADDR = 0x28
     REG_MODE = 0x10
-    REG_RAINBOW_SPEED = 0x15
     REG_RGB = (0x1A, 0x1B, 0x1C)
     REG_BRIGHTNESS = 0x3E
-    MODE_RAINBOW = 0x00
     MODE_CUSTOM = 0x06
     # A full power loss resets these: strip length to 6 LEDs (a third of the bar), brightness to 0.
     SETTINGS = {0x27: 36, 0x3E: 100}
@@ -819,6 +873,7 @@ class NitroGlow:
 
     def __init__(self):
         self.fd, self.last, self.last_brightness, self.retry_at, self.state = None, None, 100, 0.0, "missing"
+        self.rested, self.look = None, "rainbow"
 
     def find(self):
         return i2c_bus(NITRO_BUS, NITRO_CARD)
@@ -826,6 +881,7 @@ class NitroGlow:
     def open(self):
         self.close()
         self.retry_at = time.monotonic() + self.RETRY
+        self.rested = None
         path = self.find()
         if not path:
             self.state = "missing"
@@ -870,13 +926,20 @@ class NitroGlow:
         return wrote
 
     def rest(self):
-        """Leave the GPU LED on the chip's own rainbow; the next show() re-opens it in custom mode. The speed gets
-        TRIXX's default first, since a power loss probably resets it too (docs/nitro-glow.md)."""
-        if self.fd is None:
+        """Leave the GPU LED on the chip's own mode named by self.look (GPU_RESTS); the next show() re-opens it in custom
+        mode, and a new look reopens it to write that."""
+        if self.rested == self.look:
             return
+        if self.fd is None:
+            if time.monotonic() < self.retry_at:
+                return
+            self.open()
+            if self.fd is None:
+                return
         try:
-            self._write(self.REG_RAINBOW_SPEED, 100)
-            self._write(self.REG_MODE, self.MODE_RAINBOW)
+            for reg, value in GPU_RESTS[self.look]:
+                self._write(reg, value)
+            self.rested = self.look
         except OSError:
             self.state = "error"
         self.close()
@@ -938,12 +1001,13 @@ def main():
 
 def run(board, gpu_led):
     dpms = HyprDpms()
-    board.boot_reset(os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "thermal-rgb-board-reset"))
+    board.boot_reset(os.path.join(os.environ["XDG_RUNTIME_DIR"], "thermal-rgb-board-reset"))
     config_mtime, floor, gpu_curve, curves_ok = refresh_curves(object(), DEFAULT_FLOOR, DEFAULT_GPU_CURVE, False)
     cfg, config_errors = parse_config({})
     theme_stops = list(DEFAULT_THEME_STOPS)
     palettes_status = palettes_for_status(cfg, theme_stops)
     history = collections.deque(maxlen=60)
+    seen, stall_counts, saver_on = {}, {}, False
     s, target, x, gpu_target, gx = None, 0.0, None, 0.0, None
     prev_stat, preview, preview_until, sweep = None, None, 0.0, None
     cc_ok, night_on, health_at, night_at, status_at, sense_at = False, False, 0.0, 0.0, 0.0, 0.0
@@ -961,11 +1025,13 @@ def run(board, gpu_led):
             cc_ok, health_at = service_active("coolercontrold"), now + 30
         if now >= night_at:
             night_on, night_at = (night_light_active() if cfg["nightDim"] else False), now + 5
+            saver_on = screensaver_active()
         if now >= status_at:
             config_mtime, floor, gpu_curve, curves_ok = refresh_curves(config_mtime, floor, gpu_curve, curves_ok)
         if now >= sense_at:
             s, sense_at = sensors(), now + SENSE
             s["cpu_load"], prev_stat = cpu_load(prev_stat, s["cpu_stat"]), s["cpu_stat"]
+            seen = widen(seen, s)
             target = v if (v := source_level(cfg["caseSource"], s, floor, gpu_curve, cfg["ranges"])) is not None else target
             gpu_target = (v if (v := source_level(cfg["gpuSource"], s, floor, gpu_curve, cfg["ranges"])) is not None
                           else gpu_target)
@@ -982,6 +1048,9 @@ def run(board, gpu_led):
 
         paused = not cfg["enabled"]
         dark = dpms.dark or cfg["lightsOff"] or eff_brightness <= 0
+        resting = paused or (saver_on and not dark)  # the screensaver hands over too, unless the LEDs should be black
+        if resting and not paused:
+            ambient_dim = "screensaver"
         x, gx = smooth(x, target, dt), smooth(gx, gpu_target, dt)
         case_pal = cfg["palette"]
         gpu_pal = cfg["gpuPalette"] or case_pal
@@ -1007,7 +1076,9 @@ def run(board, gpu_led):
         if "gpu" in cfg["headers"].values():  # the same effect with the LEDs' roles swapped
             gpu_preview = ("case", active_preview[1]) if active_preview and active_preview[0] != "case" else None
             gpu_slots = render_case_slots(cfg["effect"], gpu_rgb, rgb, gx, now, eff_brightness, dark, gpu_preview)
-        if paused:  # no-ops once resting; the next frame after un-pausing re-enables per-LED mode
+        board.look = (BOARD_RESTS[cfg["restBoard"]], theme_stops[0][1] if cfg["restBoard"] in COLOURED_RESTS else None)
+        gpu_led.look = cfg["restGpu"]  # also what main() leaves them on when the engine stops
+        if resting:  # no-ops once resting; the next frame after it ends re-enables per-LED mode
             board.rest()
             gpu_led.rest()
         else:
@@ -1019,6 +1090,7 @@ def run(board, gpu_led):
             history.append([round(s["cpu"], 1) if s["cpu"] is not None else None,
                             round(s["gpu"], 1) if s["gpu"] is not None else None])
             temps = [t for t in (s["cpu"], s["gpu"]) if t is not None]
+            stopped = stalled(s["fans"], stall_counts, floor)
             status = {"cpu": s["cpu"], "gpu": s["gpu"], "hot": max(temps) if temps else None,
                       "cpu_load": None if s["cpu_load"] is None else round(s["cpu_load"]), "gpu_load": s["gpu_load"],
                       "fans": s["fans"], "case": hexcolour(rgb), "gpu_led": hexcolour(gpu_rgb),
@@ -1026,12 +1098,14 @@ def run(board, gpu_led):
                       "dark": dark, "screens_off": dpms.dark, "lights_off": cfg["lightsOff"],
                       "brightness": cfg["brightness"], "ambient_dim": ambient_dim,
                       "case_source": cfg["caseSource"], "gpu_source": cfg["gpuSource"],
-                      "ranges": cfg["ranges"], "floor": floor, "headers": cfg["headers"],
+                      "ranges": cfg["ranges"], "floor": floor, "headers": cfg["headers"], "seen": seen,
+                      "rest_board": cfg["restBoard"], "rest_gpu": cfg["restGpu"],
                       "palette": case_pal, "gpu_palette": cfg["gpuPalette"],
                       "effect": cfg["effect"], "palettes": palettes_status,
                       "history": list(history), "board_info": board.info,
                       "config_errors": config_errors, "reset_error": board.reset_error,
                       "health": {"fans": "ok" if s["fans"] else "missing",
+                                 "stall": ", ".join(stopped) or "ok",
                                  "coolercontrol": "ok" if cc_ok else "down",
                                  "board": board.state,
                                  "gpu_led": gpu_led.state,
@@ -1041,8 +1115,8 @@ def run(board, gpu_led):
             except BrokenPipeError:
                 return
 
-        animating = not dark and not paused and (cfg["effect"] in ("breathe", "wave") or sweep is not None)
-        moving = animating or (not dark and not paused and (
+        animating = not dark and not resting and (cfg["effect"] in ("breathe", "wave") or sweep is not None)
+        moving = animating or (not dark and not resting and (
             rgb != led_colour(cfg["caseSource"], target, cfg, case_pal, theme_stops)
             or gpu_rgb != led_colour(cfg["gpuSource"], gpu_target, cfg, gpu_pal, theme_stops)))
         timeout = 1 / FPS if moving else max(0.0, min(sense_at, status_at) - time.monotonic())

@@ -63,6 +63,16 @@ class Packets(unittest.TestCase):
     def test_resting_packet_matches_capture(self):
         self.assertEqual(engine.resting_packet(), CAPTURED_RESTING)
 
+    def test_resting_looks(self):
+        zones = (1, 11, 21, 31, 42, 64, 74, *range(84, 184, 10))
+        shift = engine.resting_packet(engine.BOARD_RESTS["color-shift"])
+        self.assertEqual({shift[o] for o in (*zones, 53)}, {0x16})
+        self.assertFalse(any(shift[o + 8] & 0x80 for o in zones))
+        breathe = engine.resting_packet(engine.BOARD_RESTS["breathing"], (10, 20, 30))
+        self.assertEqual({bytes(breathe[o + 1:o + 4]) for o in (*zones, 53)}, {bytes((10, 20, 30))})
+        self.assertTrue(all(breathe[o + 8] & 0x80 for o in zones))     # the zone's own colour, not rainbow
+        self.assertEqual((breathe[74], breathe[184]), (0x02, 0))
+
     def test_board_info_from_serial_and_firmware_replies(self):
         # The replies to 01 B0 / 01 B6 seen on the MS-7E26 ("firmware query" in mystic-layout-resting.pcapng)
         ap, ld = bytes.fromhex("015a03") + b"\xcc" * 61, bytes.fromhex("015a15") + b"\xcc" * 61
@@ -193,6 +203,14 @@ class Sources(unittest.TestCase):
         self.assertIsNone(engine.source_level("busiest", dict(self.S, cpu_load=None), 30, [], ranges))
         self.assertIsNone(level("off"))
 
+    def test_seen_range_widens_with_each_reading(self):
+        seen = engine.widen({}, self.S)
+        seen = engine.widen(seen, dict(self.S, cpu=48.2, gpu=None))
+        self.assertEqual(seen["cpu-temp"], [48.2, 65])
+        self.assertEqual(seen["gpu-temp"], [70, 70])
+        self.assertEqual(seen["cpu-load"], [25, 25])
+        self.assertNotIn("gpu-load", seen)              # never readable
+
 
 class Smoothing(unittest.TestCase):
     def run_for(self, x, target, seconds):
@@ -318,6 +336,12 @@ class ConfigCommand(unittest.TestCase):
                          (True, engine.DEFAULT_CONFIG["ranges"], engine.DEFAULT_CONFIG["headers"]))
         self.assertEqual(engine.parse_config({"ranges": 5})[1], ["ranges must be a map"])
 
+    def test_resting_look_settings(self):
+        cfg, errors = engine.parse_config({"restBoard": "breathing", "restGpu": "off"})
+        self.assertEqual((cfg["restBoard"], cfg["restGpu"], errors), ("breathing", "off", []))
+        cfg, errors = engine.parse_config({"restBoard": "disco", "restGpu": 4})
+        self.assertEqual((cfg["restBoard"], cfg["restGpu"], len(errors)), ("rainbow-wave", "rainbow", 2))
+
     def test_refresh_curves_loads_on_first_call_and_caches_by_mtime(self):
         path = Config().write('[[profiles]]\nuid = "p_case_cpu"\nspeed_profile = [[0.0, 25], [90.0, 100]]\n'
                               '[[profiles]]\nuid = "p_case_gpu"\nspeed_profile = [[0.0, 25], [100.0, 100]]\n')
@@ -359,6 +383,7 @@ class Outputs(unittest.TestCase):
         wave = engine.render_case_slots("wave", (0, 255, 0), (0, 0, 255), 0.5, 0.3, 100, False)
         self.assertEqual(len(wave), 240)
         self.assertGreater(len(set(wave[:16])), 1)  # ring has varying brightness
+        self.assertEqual(wave[:12], wave[12:24])     # one ring per fan of 12 LEDs
         breathe = engine.render_case_slots("breathe", (0, 0, 255), (0, 0, 255), 0.5, 0.0, 100, False)
         self.assertEqual(len(breathe), 240)
         self.assertLess(breathe[0][2], 255)
@@ -472,6 +497,32 @@ class Screens(unittest.TestCase):
         put(root, "1234/comm", "hyprsunset\n")
         self.assertTrue(engine.night_light_active())
 
+    def test_screensaver_detection(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        self.addCleanup(setattr, engine, "PROC", engine.PROC)
+        engine.PROC = root
+        self.assertFalse(engine.screensaver_active())
+        put(root, "77/comm", "omarchy-screens\n")         # the kernel cuts comm to 15 characters
+        self.assertTrue(engine.screensaver_active())
+
+
+class FanStall(unittest.TestCase):
+    def fans(self, rpm, duty):
+        return [{"label": "CPU Fan", "rpm": rpm, "duty": duty}, {"label": "Pump Fan", "rpm": 1200, "duty": 60}]
+
+    def test_a_driven_fan_at_0_rpm_counts_after_a_few_seconds(self):
+        counts = {}
+        for _ in range(engine.STALL_TICKS - 1):
+            self.assertEqual(engine.stalled(self.fans(0, 60), counts, 30), [])
+        self.assertEqual(engine.stalled(self.fans(0, 60), counts, 30), ["CPU Fan"])
+        self.assertEqual(engine.stalled(self.fans(900, 60), counts, 30), [])
+
+    def test_stopped_on_purpose_or_unreadable_is_not_a_stall(self):
+        counts = {}
+        for fans in [self.fans(0, 0), self.fans(0, 20), self.fans(None, 60)] * engine.STALL_TICKS:
+            self.assertEqual(engine.stalled(fans, counts, 30), [])
+
 
 class BoardWrites(unittest.TestCase):
     def setUp(self):
@@ -491,6 +542,14 @@ class BoardWrites(unittest.TestCase):
         self.assertIsNone(self.board.fd)
         self.board.rest()                                # already resting: nothing to send
         self.assertEqual(len(self.sent), 2)
+
+    def test_a_new_resting_look_reopens_the_board(self):
+        self.board.rest()
+        self.board.open = lambda: setattr(self.board, "fd", 99)
+        self.board.look = (engine.BOARD_RESTS["static"], (1, 2, 3))
+        self.board.rest()
+        self.assertEqual(self.sent[2:], [engine.resting_packet(0x01, (1, 2, 3))] * 2)
+        self.assertIsNone(self.board.fd)
 
     def test_one_step_changes_wait_for_the_refresh(self):
         for rgb in ((0, 222, 199), (0, 221, 199), (0, 222, 199), (0, 220, 199)):
@@ -574,6 +633,10 @@ class NitroGlowWrites(unittest.TestCase):
         self.dev.rest()
         self.assertEqual(self.writes, [bytes((0x15, 100)), bytes((0x10, 0))])
         self.assertIsNone(self.dev.fd)
+        self.dev.fd = 99
+        self.dev.look = "runway"
+        self.dev.rest()
+        self.assertEqual(self.writes[2:], [bytes((0x11, 30)), bytes((0x12, 1)), bytes((0x10, 1))])
 
 
 if __name__ == "__main__":
