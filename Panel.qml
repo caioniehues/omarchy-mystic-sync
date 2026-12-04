@@ -358,8 +358,10 @@ Panel {
   }
   function closeConfirm() {
     confirmOpen = false
-    if (ui) ui.forceActiveFocus()
+    refocus()
   }
+  // The keys go back to the panel after a field or a dialog had them.
+  function refocus() { if (ui) ui.forceActiveFocus() }
   function confirmAccepted() {
     if (confirmKind === "apply") {
       const fan = fanByChannel(confirmChannel), d = fan ? draftOf(fan) : null
@@ -821,7 +823,8 @@ Panel {
         z: 20
         opened: root.confirmOpen
         message: root.confirmMessage
-        confirmText: strings.t(root.confirmKind === "restore" ? "cc.restore" : root.confirmKind === "preset" ? "fans.switch" : "cards.apply")
+        confirmText: strings.t(root.confirmKind === "restore" ? "cc.restore" : root.confirmKind === "preset" ? "fans.switch"
+          : root.confirmKind === "hold" ? "fans.hold_button" : "cards.apply")
         background: Commons.Color.popups.background
         foreground: root.popupText
         fontFamily: Style.font.family

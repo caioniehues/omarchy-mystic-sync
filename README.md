@@ -32,7 +32,7 @@ I²C) from one stdlib-only Python script; no OpenRGB server.
   profile's curves ask for, the fans sharing it, and the curves themselves with a dot
   where each sensor reads now. A fan more than 10 points off its curve for 10 s is
   marked. The GPU fan follows the card's own firmware curve and is shown read-only.
-- With a CoolerControl access token that has Write Access (Setup → COOLERCONTROL;
+- With a CoolerControl access token that has Write Access (fan view → COOLERCONTROL;
   stored in `~/.config/caio.thermal-rgb/coolercontrol-token`, mode 600), the wide view
   edits curves: drag a point, or pick one with Left/Right and move it with Up/Down and
   `[`/`]`; `-`/`+` change an exhaust fan's offset. Apply says what it will write first:
@@ -44,7 +44,7 @@ I²C) from one stdlib-only Python script; no OpenRGB server.
   engine restart (a failed hand-back is retried every minute).
   While a curve is dragged, the LEDs that follow its role preview the colour it would
   light at the current temperatures.
-- Setup → FAN PRESETS switches CoolerControl's own Silent / Balanced / Performance
+- The fan view's FAN PRESETS, under the cards, switches CoolerControl's own Silent / Balanced / Performance
   profiles for the CPU cooler and the case fans (CoolerControl keeps intake and exhaust
   on one preset), generated once and kept as a Mode named `Thermal RGB · CPU … · Case …`;
   "Palette per preset" makes each Mode remember the case palette. FAN TUNING sets one
@@ -137,7 +137,8 @@ mystic-sync units) at the same time: they would fight over the colours.
 
 - Left click: open the panel. Middle click: lights off/on.
 - In the panel: `1`, `2`, `3` or Left/Right (`h`/`l`) switch tabs, Up/Down (`j`/`k`) scroll, `e` opens and
-  closes the wide fan view, `?` lists these keys, Esc closes. In the wide view, Left/Right pick a curve
+  closes the wide fan view (curves, then presets, tuning, holds and the CoolerControl token under the cards; Setup
+  keeps the lighting), `?` lists these keys, Esc closes. In the wide view, Left/Right pick a curve
   point, Up/Down (Shift: by 5) and `[`/`]` (`{`/`}`: by 5) move it, Enter applies, `i` identifies the fan,
   `r` restores, Esc drops the point.
 - IPC, for keybinds and scripts (`omarchy-shell caio.thermal-rgb <method>`):
@@ -176,7 +177,7 @@ In the widget's settings (stored in `shell.json` with the bar entry):
 | `restGpu` | the GPU LED then: `rainbow`, `runway`, `color-cycle`, `off` | `rainbow` |
 | `palettes` | custom palettes from the composer: name → `{"space": "oklch"\|"hsv"\|"rgb", "stops": [...]}` | `{}` |
 | `ranges` | low/high per reading, from the composer's Low/High fields: `cpu-temp`, `gpu-temp` (0–125 °C), `cpu-load`, `gpu-load` (0–100 %) | 40–90, 40–100, 0–100, 0–100 |
-| `presetPalette` | each Thermal RGB Mode remembers the case palette (Setup → FAN PRESETS, "Palette per preset") | `false` |
+| `presetPalette` | each Thermal RGB Mode remembers the case palette (fan view → FAN PRESETS, "Palette per preset") | `false` |
 | `presetPalettes` | the palette each Mode remembers: Mode name → palette name | `{}` |
 | `expanded` | the panel opens on the wide fan view (`e`) | `false` |
 

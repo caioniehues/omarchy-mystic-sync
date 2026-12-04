@@ -139,12 +139,16 @@ Times are for the agent doing the work, verification included.
    start carries everything once (4924). Measured on lines from `engine.run()` with the LEDs stubbed out. The panel's
    frame grew 30 px for the window row, so Overview still fits without scrolling.
 
-### 7. Fan control in the Fans view (about 1.5 h)
+### 7. Fan control in the Fans view (about 1.5 h) — done
 
 1. FAN PRESETS, FAN TUNING, HOLD A SPEED and COOLERCONTROL (token) move from Setup to the Fans view, under the cards.
    Setup keeps lighting only: sources, GPU palette, effect, resting looks.
 2. The `?` sheet and README key list follow.
    → verify: every control still sends the same command (unchanged engine tests); live capture of both views.
+   Built: two columns under the cards, presets and the token on the left, tuning and hold on the right. The token's
+   hint, error and Restore were already the line above the cards, so COOLERCONTROL keeps only its state and the
+   field. Fixed on the way: Connect called a `refocus()` the phase 5 split never added, and the hold dialog's button
+   said Apply.
 
 ### 8. Alerts (about 2 h)
 
