@@ -28,10 +28,11 @@ Machine: MSI B650 GAMING PLUS WIFI (MS-7E26), Ryzen 5 7600X, Sapphire RX 7800 XT
 - Stress test (all-core, on the older `p_*` curves): Tctl levels off at 87-88 °C, cooler 90 %, case 72 %.
 
 ### Calibration and true duty (CoolerControl 5.x, 2026-12-04)
-- fan1, fan2, fan3, fan5 and fan6 were calibrated again after the layout change (2026-12-04, 14:53-15:14); fan4, empty
-  now, keeps its old one (`/etc/coolercontrol/calibrations.json`, world-readable). A calibrated header's curves, fixed
-  speeds and shown duty are **true duty**: 1 % is the fan's lowest steady speed, 0 % is "off" (chip duty 0). hwmon's
-  `pwmN` keeps the chip duty, so the engine converts it (`true_duty`, a port of `device_to_true_duty` in
+- fan1, fan2, fan3, fan5 and fan6 were calibrated again after the layout change (2026-12-04, 14:53-15:14); the same run
+  found no fan on fan4 (empty now), fan7 and fan8 (`Stepped`, top speed 0 rpm, start duty 100 %), and the engine reads
+  those three on the chip's scale (`/etc/coolercontrol/calibrations.json`, world-readable). A calibrated header's
+  curves, fixed speeds and shown duty are **true duty**: 1 % is the fan's lowest steady speed, 0 % is "off" (chip duty
+  0). hwmon's `pwmN` keeps the chip duty, so the engine converts it (`true_duty`, a port of `device_to_true_duty` in
   `calibration/curve.rs`, tag 5.1.1). Steady readings matched CoolerControl's `/status` within 1 point (it shows the
   duty it commanded, which can sit 1 above the inverse). The installed `/usr/bin/coolercontrold` 5.1.1-2 has the same
   function at `0x1319f50` (rizin through REA: its asserts carry curve.rs lines 317 and 342, as in the tag, and its
