@@ -58,8 +58,7 @@ FPS = 30      # frame rate while the colour or effect is moving
 SENSE = 0.25  # sensor read interval, seconds
 GAMMA = 2.2   # perceptual brightness curve for Mystic Light LEDs
 # Fallbacks when CoolerControl's config can't be read (the points of 2026-11-29).
-DEFAULT_FLOOR = 30.0
-DEFAULT_GPU_CURVE = [(0.0, 30), (60.0, 30), (75.0, 40), (85.0, 55), (95.0, 80), (100.0, 100)]
+STALL_DUTY = 30  # with no curves to read, a fan driven at this duty or more should be spinning
 
 HIDIOCSFEATURE = lambda size: (3 << 30) | (size << 16) | (ord("H") << 8) | 0x06  # noqa: E731
 USBDEVFS_RESET = (ord("U") << 8) | 20
@@ -69,6 +68,7 @@ NITRO_BUS = "AMDGPU DM i2c OEM bus"
 NITRO_CARD = ("0x1da2", "0xd475")  # PCI subsystem of the RX 7800 XT Nitro+: don't write to another card's chip
 
 SOURCES = ("fans", "cpu-fans", "exhaust-fans", "max-fans", "gpu-curve", "cpu-temp", "gpu-temp", "cpu-load", "gpu-load", "hottest", "busiest", "off")
+FAN_HEADERS = {"fans": "fan3", "cpu-fans": "fan1", "exhaust-fans": "fan4"}   # the header whose duty each one follows
 EFFECTS = ("solid", "breathe", "wave", "dual")
 SPACES = ("oklch", "hsv", "rgb")
 RANGES = {"cpu-temp": (40, 90), "gpu-temp": (40, 100), "cpu-load": (0, 100), "gpu-load": (0, 100)}
@@ -189,27 +189,29 @@ def cpu_load(prev, cur):
     return 100 * (1 - (cur[0] - prev[0]) / (cur[1] - prev[1]))
 
 
-def source_level(source, s, floor, gpu_curve, ranges=RANGES, role_ranges=None):
-    """0..1 for a source from a sensors() reading (with "cpu_load" added), or None when unreadable or off.
-    role_ranges are each role's (lowest, highest) duty, from chain_range: cpu-fans and exhaust-fans span that."""
-    if source == "fans":
-        return None if s["intake_pwm"] is None else level(s["intake_pwm"] * 100 / 255, floor)
-    if source in ("cpu-fans", "exhaust-fans"):
-        role = source.split("-")[0]
-        fan = s["fans"][int(ROLES[role][0][3:]) - 1] if len(s["fans"]) == 6 else {"duty": None}
-        lo, hi = (role_ranges or {}).get(role) or (floor, 100)
-        return None if fan["duty"] is None else min(1.0, max(0.0, (fan["duty"] - lo) / max(1.0, hi - lo)))
+def source_level(source, s, ranges=RANGES, chains=None):
+    """0..1 for a source from a sensors() reading (with "cpu_load" added), or None when unreadable or off. A fan
+    source spans its own curves' range (fan_span), and is None while CoolerControl's curves can't be read."""
+    chains = chains or {}
+    if source in FAN_HEADERS or source == "gpu-curve":
+        rng = fan_span(source, chains)
+        if rng is None:
+            duty = None
+        elif source == "fans":
+            duty = None if s["intake_pwm"] is None else s["intake_pwm"] * 100 / 255
+        elif source == "gpu-curve":
+            duty = None if s["gpu"] is None else interp(gpu_curve(chains), s["gpu"])
+        else:
+            duty = s["fans"][int(FAN_HEADERS[source][3:]) - 1]["duty"] if len(s["fans"]) == 6 else None
+        return None if duty is None else min(1.0, max(0.0, (duty - rng[0]) / max(1.0, rng[1] - rng[0])))
     if source == "max-fans":
-        levels = [v for p in ("cpu-fans", "fans", "exhaust-fans")
-                  if (v := source_level(p, s, floor, gpu_curve, ranges, role_ranges)) is not None]
+        levels = [v for p in ("cpu-fans", "fans", "exhaust-fans") if (v := source_level(p, s, ranges, chains)) is not None]
         return max(levels, default=None)
-    if source == "gpu-curve":
-        return None if s["gpu"] is None else level(interp(gpu_curve, s["gpu"]), floor)
     if source == "off":
         return None
     if source in ("hottest", "busiest"):  # whichever of CPU and GPU is further into its range
         pool = ("cpu-temp", "gpu-temp") if source == "hottest" else ("cpu-load", "gpu-load")
-        levels = [v for p in pool if (v := source_level(p, s, floor, gpu_curve, ranges)) is not None]
+        levels = [v for p in pool if (v := source_level(p, s, ranges)) is not None]
         return max(levels, default=None)
     v = s[{"cpu-temp": "cpu", "gpu-temp": "gpu", "cpu-load": "cpu_load", "gpu-load": "gpu_load"}[source]]
     lo, hi = ranges[source]
@@ -235,7 +237,7 @@ def widen(seen, s):
 
 def stalled(fans, counts, floor, floors=None):
     """Labels of fans at 0 rpm for STALL_TICKS calls in a row while driven at their curve's floor or more (a fan at 0 %
-    duty may be stopped on purpose): floors by label (each role's lowest duty), else floor. counts carries the runs
+    duty may be stopped on purpose): floors by label (each fan's lowest duty), else floor. counts carries the runs
     between calls."""
     for f in fans:
         driven = f["rpm"] == 0 and f["duty"] and f["duty"] >= (floors or {}).get(f["label"], floor)
@@ -305,6 +307,21 @@ def chain_range(chain):
     return lo, hi
 
 
+def gpu_curve(chains):
+    """The GPU-sourced curve under the intake header, as (temp, duty) points, or None."""
+    chain = chains.get(FAN_HEADERS["fans"])
+    return next((g["points"] for g in chain["graphs"] if g["source"] == "gpu"), None) if chain else None
+
+
+def fan_span(source, chains):
+    """(lowest, highest) duty a fan source runs over, or None: its header's curves (chain_range), or for gpu-curve the
+    GPU curve's ends. So every palette reaches its top colour under any preset or edit."""
+    if source == "gpu-curve":
+        points = gpu_curve(chains)
+        return (min(d for _, d in points), max(d for _, d in points)) if points else None
+    return chain_range(chains.get(FAN_HEADERS.get(source)))
+
+
 def role_settings(config, cpu_model=None):
     """What each role runs by, for Setup's FANS section: {role: {"function": its TUNE_FIELDS, "smoothing": EMA seconds
     or 0, "offset": its overlay's static offset or None, "range": [lowest, highest] duty, "profile"}}, from its first
@@ -353,20 +370,24 @@ def draft_level(chain, graphs, offset, source, temps, role):
         return None
     if source == "gpu-curve":
         gpu = next((g["points"] for g in draft["graphs"] if g["source"] == "gpu"), None)
-        return None if gpu is None or temps["gpu"] is None else level(interp(gpu, temps["gpu"]), lo)
-    duty = chain_duty(draft, temps)
+        if gpu is None or temps["gpu"] is None:
+            return None
+        duty, lo, hi = interp(gpu, temps["gpu"]), min(d for _, d in gpu), max(d for _, d in gpu)
+    else:
+        duty = chain_duty(draft, temps)
     if duty is None:
         return None
-    return level(duty, lo) if source == "fans" else min(1.0, max(0.0, (duty - lo) / max(1.0, hi - lo)))
+    return min(1.0, max(0.0, (duty - lo) / max(1.0, hi - lo)))
 
 
-def load_roles(cpu_model, path=COOLERCONTROL_CONFIG):
-    """role_settings for CoolerControl's config, or {} when it can't be read."""
+def load_cc(cpu_model, path=COOLERCONTROL_CONFIG):
+    """(resolve_chains, role_settings) from one read of CoolerControl's config, or ({}, {}) when it can't be read."""
     try:
         with open(path, "rb") as f:
-            return role_settings(tomllib.load(f), cpu_model)
+            config = tomllib.load(f)
+        return resolve_chains(config, cpu_model), role_settings(config, cpu_model)
     except (OSError, tomllib.TOMLDecodeError, KeyError, TypeError, ValueError, AttributeError):
-        return {}
+        return {}, {}
 
 
 def active_mode(path=COOLERCONTROL_MODES):
@@ -378,15 +399,6 @@ def active_mode(path=COOLERCONTROL_MODES):
         return next((m.get("name", "") for m in modes.get("modes", []) if isinstance(m, dict) and m.get("uid") == uid), "")
     except (OSError, ValueError, AttributeError):
         return ""
-
-
-def load_chains(cpu_model, path=COOLERCONTROL_CONFIG):
-    """resolve_chains for CoolerControl's config, or {} when it can't be read (health.curves says so already)."""
-    try:
-        with open(path, "rb") as f:
-            return resolve_chains(tomllib.load(f), cpu_model)
-    except (OSError, tomllib.TOMLDecodeError, KeyError, TypeError, ValueError, AttributeError):
-        return {}
 
 
 def plan_change(profiles, assigned, fans, graph_fn, offset, label, new_uid):
@@ -905,20 +917,6 @@ def fan_status(fans, chains, temps, counts):
     return out
 
 
-def load_curves(path=COOLERCONTROL_CONFIG):
-    """(floor, GPU curve) from the curves that drive the intake header (fan3) in CoolerControl's config, or None."""
-    try:
-        with open(path, "rb") as f:
-            chain = resolve_chains(tomllib.load(f))["fan3"]
-        gpu = next(g["points"] for g in chain["graphs"] if g["source"] == "gpu")
-        floor = min(d for g in chain["graphs"] for _, d in g["points"])
-        if len(gpu) < 2 or not 0 <= floor < 100:
-            return None
-    except (OSError, tomllib.TOMLDecodeError, KeyError, TypeError, ValueError, AttributeError, StopIteration):
-        return None
-    return floor, gpu
-
-
 def interp(points, t):
     """Linear interpolation of a [(temp, duty), ...] curve, clamped at both ends."""
     if t <= points[0][0]:
@@ -927,11 +925,6 @@ def interp(points, t):
         if t <= t1:
             return d0 + (d1 - d0) * (t - t0) / (t1 - t0) if t1 > t0 else d1
     return points[-1][1]
-
-
-def level(duty, floor):
-    """0 at the curve's floor, 1 at 100 % duty."""
-    return min(1.0, max(0.0, (duty - floor) / (100 - floor)))
 
 
 def colour(x):
@@ -1671,20 +1664,6 @@ def service_active(name):
         return False
 
 
-def refresh_curves(config_mtime, floor, gpu_curve, curves_ok, path=COOLERCONTROL_CONFIG):
-    """Reload CoolerControl curves only when config.toml's mtime changes."""
-    try:
-        mtime = os.stat(path).st_mtime
-    except OSError:
-        mtime = None
-    if mtime != config_mtime:
-        loaded = load_curves(path)
-        if loaded:
-            return mtime, loaded[0], loaded[1], True
-        return mtime, DEFAULT_FLOOR, DEFAULT_GPU_CURVE, False
-    return config_mtime, floor, gpu_curve, curves_ok
-
-
 def main():
     board, gpu_led = MysticLight(), NitroGlow()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
@@ -1701,9 +1680,8 @@ def run(board, gpu_led):
     # CoolerControl names the CPU's sensor device by the model name.
     cpu_model = next((line.split(":", 1)[1].strip() for line in (read(f"{PROC}/cpuinfo") or "").split("\n")
                       if line.startswith("model name")), None)
-    config_mtime, floor, gpu_curve, curves_ok = refresh_curves(object(), DEFAULT_FLOOR, DEFAULT_GPU_CURVE, False)
-    chains, chains_mtime, lag_counts = {}, object(), {}
-    roles, role_ranges, mode = {}, {}, ""
+    chains, config_mtime, lag_counts = {}, object(), {}
+    roles, mode = {}, ""
     cc, cc_at, cc_plan = CoolerControl(), 0.0, None
     labels = {}
     cfg, config_errors = parse_config({})
@@ -1736,21 +1714,20 @@ def run(board, gpu_led):
                 cc.submit("check")
             cc_at = now + 60
         if now >= status_at:
-            config_mtime, floor, gpu_curve, curves_ok = refresh_curves(config_mtime, floor, gpu_curve, curves_ok)
-            if chains_mtime != config_mtime:
-                chains, chains_mtime = load_chains(cpu_model), config_mtime
-                roles = load_roles(cpu_model)
-                role_ranges = {r: chain_range(chains.get(f[0])) for r, f in ROLES.items()}
+            try:
+                mtime = os.stat(COOLERCONTROL_CONFIG).st_mtime
+            except OSError:
+                mtime = None
+            if mtime != config_mtime:   # CoolerControl rewrites it after every change
+                (chains, roles), config_mtime = load_cc(cpu_model), mtime
             mode = active_mode()
         if now >= sense_at:
             s, sense_at = sensors(), now + SENSE
             labels = {f"fan{i}": f["label"] for i, f in enumerate(s["fans"], 1)}
             s["cpu_load"], prev_stat = cpu_load(prev_stat, s["cpu_stat"]), s["cpu_stat"]
             seen = widen(seen, s)
-            target = (v if (v := source_level(cfg["caseSource"], s, floor, gpu_curve, cfg["ranges"], role_ranges))
-                      is not None else target)
-            gpu_target = (v if (v := source_level(cfg["gpuSource"], s, floor, gpu_curve, cfg["ranges"], role_ranges))
-                          is not None else gpu_target)
+            target = (v if (v := source_level(cfg["caseSource"], s, cfg["ranges"], chains)) is not None else target)
+            gpu_target = (v if (v := source_level(cfg["gpuSource"], s, cfg["ranges"], chains)) is not None else gpu_target)
             dpms.ensure_connected(now)
 
         ambient_dim = ""
@@ -1806,9 +1783,8 @@ def run(board, gpu_led):
             history.append([round(s["cpu"], 1) if s["cpu"] is not None else None,
                             round(s["gpu"], 1) if s["gpu"] is not None else None])
             temps = [t for t in (s["cpu"], s["gpu"]) if t is not None]
-            floors = {labels[fan]: rng[0] for role, rng in role_ranges.items() if rng
-                      for fan in ROLES[role] if fan in labels}
-            stopped = stalled(s["fans"], stall_counts, floor, floors)
+            floors = {labels[fan]: rng[0] for fan in labels if (rng := chain_range(chains.get(fan)))}
+            stopped = stalled(s["fans"], stall_counts, STALL_DUTY, floors)
             status = {"cpu": s["cpu"], "gpu": s["gpu"], "hot": max(temps) if temps else None,
                       "cpu_load": None if s["cpu_load"] is None else round(s["cpu_load"]), "gpu_load": s["gpu_load"],
                       "fans": [dict(f, stalled=f["label"] in stopped)
@@ -1819,7 +1795,8 @@ def run(board, gpu_led):
                       "dark": dark, "screens_off": dpms.dark, "lights_off": cfg["lightsOff"],
                       "brightness": cfg["brightness"], "ambient_dim": ambient_dim,
                       "case_source": cfg["caseSource"], "gpu_source": cfg["gpuSource"],
-                      "ranges": cfg["ranges"], "floor": floor, "headers": cfg["headers"], "seen": seen,
+                      "ranges": cfg["ranges"], "headers": cfg["headers"], "seen": seen,
+                      "spans": {src: rng for src in (*FAN_HEADERS, "gpu-curve") if (rng := fan_span(src, chains))},
                       "rest_board": cfg["restBoard"], "rest_gpu": cfg["restGpu"],
                       "palette": case_pal, "gpu_palette": cfg["gpuPalette"],
                       "effect": cfg["effect"], "palettes": palettes_status,
@@ -1830,7 +1807,7 @@ def run(board, gpu_led):
                                  "coolercontrol": "ok" if cc_ok else "down",
                                  "board": board.state,
                                  "gpu_led": gpu_led.state,
-                                 "curves": "ok" if curves_ok else "defaults"}}
+                                 "curves": "ok" if chains else "missing"}}
             try:
                 print(json.dumps(status, separators=(",", ":")), flush=True)
             except BrokenPipeError:

@@ -181,7 +181,7 @@
   "composer.high": "High",
   "composer.seen": "Seen %1 to %2 since the engine started",
   "composer.use_seen": "Use",
-  "composer.note.duty": "This source follows CoolerControl's fan curve, from its %1 % floor to 100 %.",
+  "composer.note.duty": "This source follows CoolerControl's fan curve, from its lowest duty, %1 %, to its highest, %2 %.",
   "composer.note.range": "Hottest and Busiest use each reading's own range, so positions show as a percentage.",
   "composer.hue": "H",
   "composer.sat": "S",
@@ -202,5 +202,6 @@
   "health.stall": "Not spinning although driven: %1. Check the fan and its cable.",
   "health.coolercontrol": "CoolerControl is %1: the fans hold their last duty and the LEDs stop following the load.",
   "health.board": "LED controller %1: check the /dev/hidraw permissions or press Reset LEDs.",
-  "health.gpu_led": "GPU LED %1: check that /dev/i2c-* for the GPU is readable by your user."
+  "health.gpu_led": "GPU LED %1: check that /dev/i2c-* for the GPU is readable by your user.",
+  "health.curves": "CoolerControl's fan curves are %1 (/etc/coolercontrol/config.toml can't be read): the fan sources hold their last colour."
 }

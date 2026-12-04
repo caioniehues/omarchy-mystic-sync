@@ -57,12 +57,6 @@ def put(root, rel, text):
 
 
 class Mapping(unittest.TestCase):
-    def test_level_is_clamped_to_the_curve(self):
-        self.assertEqual(engine.level(30, 30), 0.0)
-        self.assertEqual(engine.level(20, 30), 0.0)
-        self.assertEqual(engine.level(65, 30), 0.5)
-        self.assertEqual(engine.level(100, 30), 1.0)
-
     def test_colour_runs_blue_green_red(self):
         self.assertEqual(engine.colour(0.0), (0, 0, 255))
         self.assertEqual(engine.colour(0.5), (0, 255, 0))
@@ -116,14 +110,15 @@ class Config(unittest.TestCase):
         self.addCleanup(os.unlink, f.name)
         return f.name
 
-    def test_floor_and_gpu_curve_come_from_the_case_parts(self):
+    def test_one_read_gives_the_chains_and_the_roles(self):
         path = self.write(cc_config([[0.0, 35], [90.0, 100]], [[0.0, 30], [100.0, 100]]))
-        self.assertEqual(engine.load_curves(path), (30.0, [(0.0, 30.0), (100.0, 100.0)]))
+        chains, roles = engine.load_cc("Test CPU", path)
+        self.assertEqual((engine.gpu_curve(chains), roles["intake"]["range"]), ([(0.0, 30.0), (100.0, 100.0)], [35.0, 100.0]))
 
     def test_curves_no_header_uses_are_ignored(self):  # the p_case_* profiles stayed behind when the fans moved on
         path = self.write(cc_config([[0.0, 40], [72.0, 100]], [[40.0, 40], [72.0, 100]])
                           + '[[profiles]]\nuid = "p_case_gpu"\np_type = "Graph"\nspeed_profile = [[0.0, 30], [100.0, 100]]\n')
-        self.assertEqual(engine.load_curves(path), (40.0, [(40.0, 40.0), (72.0, 100.0)]))
+        self.assertEqual(engine.gpu_curve(engine.load_cc("Test CPU", path)[0]), [(40.0, 40.0), (72.0, 100.0)])
 
     def test_chains_follow_each_header_to_its_curves(self):
         with open(self.write(cc_config([[30.0, 40], [65.0, 100]], [[40.0, 40], [72.0, 100]])), "rb") as f:
@@ -159,13 +154,11 @@ class Config(unittest.TestCase):
         out = engine.fan_status(fans, chains, {"cpu": 30.0, "gpu": 30.0}, counts)  # on target clears at once
         self.assertEqual([f["lagging"] for f in out], [False, False, False, True, True, True])  # exhaust asks for 25
 
-    def test_bad_or_missing_config_gives_none(self):
-        self.assertIsNone(engine.load_curves("/nonexistent/config.toml"))
-        self.assertIsNone(engine.load_curves(self.write("not = [toml")))
-        self.assertIsNone(engine.load_curves(self.write('[[profiles]]\nuid = "p_case_cpu"\n')))
-        self.assertIsNone(engine.load_curves(self.write(
-            '[[profiles]]\nuid = "p_case_cpu"\nspeed_profile = [[0.0, 100]]\n'
-            '[[profiles]]\nuid = "p_case_gpu"\nspeed_profile = [[0.0, 100]]\n')))
+    def test_bad_or_missing_config_gives_nothing(self):   # so every fan source holds its colour and health says why
+        self.assertEqual(engine.load_cc("Test CPU", "/nonexistent/config.toml"), ({}, {}))
+        self.assertEqual(engine.load_cc("Test CPU", self.write("not = [toml")), ({}, {}))
+        self.assertEqual(engine.load_cc("Test CPU", self.write('[[profiles]]\nuid = "p_case_cpu"\n')), ({}, {}))
+        self.assertIsNone(engine.source_level("gpu-curve", {"gpu": 60.0}, engine.RANGES, {}))
 
 
 class Discovery(unittest.TestCase):
@@ -251,22 +244,33 @@ class Sources(unittest.TestCase):
     S = {"intake_pwm": 255, "gpu": 70.0, "cpu": 65.0, "cpu_load": 25.0, "gpu_load": None}
 
     def test_each_source_maps_to_a_level(self):
-        curve = [(0.0, 30), (60.0, 30), (80.0, 65)]
-        level = lambda src: engine.source_level(src, self.S, 30, curve)  # noqa: E731
+        chains = {"fan3": {"graphs": [{"source": "cpu", "points": [(0.0, 30), (90.0, 100)]},
+                                      {"source": "gpu", "points": [(0.0, 30), (60.0, 30), (80.0, 65)]}], "offset": None}}
+        level = lambda src: engine.source_level(src, self.S, engine.RANGES, chains)  # noqa: E731
         self.assertEqual(level("fans"), 1.0)
-        self.assertEqual(level("gpu-curve"), 0.25)
+        self.assertEqual(level("gpu-curve"), 0.5)   # 47.5 % at 70 °C, halfway along the GPU curve's 30-65 %
         self.assertEqual(level("cpu-temp"), 0.5)
         self.assertEqual(level("gpu-temp"), 0.5)
         self.assertEqual(level("cpu-load"), 0.25)
         self.assertIsNone(level("gpu-load"))
 
+    def test_fan_sources_reach_the_top_of_a_curve_that_stops_below_100(self):   # Silent's intake tops out at 70 %
+        silent = [(50.0, 20.0), (65.0, 40.0), (78.0, 70.0)]
+        chains = {"fan3": {"graphs": [{"source": "cpu", "points": silent}, {"source": "gpu", "points": silent}],
+                           "offset": None}}
+        s = dict(self.S, intake_pwm=round(70 * 255 / 100), gpu=78.0)
+        self.assertEqual([round(engine.source_level(src, s, engine.RANGES, chains), 2) for src in ("fans", "gpu-curve")],
+                         [1.0, 1.0])
+        self.assertEqual({src: engine.fan_span(src, chains) for src in ("fans", "gpu-curve", "cpu-fans")},
+                         {"fans": (20.0, 70.0), "gpu-curve": (20.0, 70.0), "cpu-fans": None})
+
     def test_ranges_hottest_busiest_and_off(self):
         ranges = {"cpu-temp": [60, 70], "gpu-temp": [60, 70], "cpu-load": [0, 100], "gpu-load": [0, 100]}
-        level = lambda src: engine.source_level(src, self.S, 30, [], ranges)
+        level = lambda src: engine.source_level(src, self.S, ranges)
         self.assertEqual(level("cpu-temp"), 0.5)
         self.assertEqual(level("hottest"), 1.0)          # GPU 70 °C is at the top of its range
         self.assertEqual(level("busiest"), 0.25)         # GPU load unreadable: CPU alone
-        self.assertIsNone(engine.source_level("busiest", dict(self.S, cpu_load=None), 30, [], ranges))
+        self.assertIsNone(engine.source_level("busiest", dict(self.S, cpu_load=None), ranges))
         self.assertIsNone(level("off"))
 
     def test_seen_range_widens_with_each_reading(self):
@@ -413,20 +417,6 @@ class ConfigCommand(unittest.TestCase):
         self.assertEqual((cfg["palette"], cfg["gpuPalette"], cfg["restBoard"], cfg["restGpu"], len(errors)),
                          ("hue", "", "rainbow-wave", "rainbow", 4))
 
-    def test_refresh_curves_loads_on_first_call_and_caches_by_mtime(self):
-        path = Config().write(cc_config([[0.0, 25], [90.0, 100]], [[0.0, 25], [100.0, 100]]))
-        self.addCleanup(lambda: os.path.exists(path) and os.unlink(path))
-        mtime, floor, curve, ok = engine.refresh_curves(object(), engine.DEFAULT_FLOOR, engine.DEFAULT_GPU_CURVE, False, path)
-        self.assertTrue(ok)
-        self.assertEqual(floor, 25.0)
-        self.assertEqual(curve, [(0.0, 25.0), (100.0, 100.0)])
-        # Unchanged mtime returns cached values even if file is gone? No, stat fails -> mtime None -> defaults
-        mtime2, floor2, _, ok2 = engine.refresh_curves(mtime, floor, curve, ok, path)
-        self.assertEqual((mtime2, floor2, ok2), (mtime, 25.0, True))
-        os.unlink(path)
-        mtime3, floor3, _, ok3 = engine.refresh_curves(mtime2, floor2, curve, ok2, path)
-        self.assertEqual((mtime3, floor3, ok3), (None, engine.DEFAULT_FLOOR, False))
-
 
 class EditPlan(unittest.TestCase):
     """plan_edit: what an edit to one fan's curves writes to CoolerControl."""
@@ -520,10 +510,9 @@ class Roles(unittest.TestCase):
                          {"cpu": (40.0, 100.0), "intake": (40.0, 100.0), "exhaust": (25.0, 85.0)})
 
     def test_led_sources_follow_a_role_across_its_range(self):
-        ranges = {"cpu": (40.0, 100.0), "intake": (40.0, 100.0), "exhaust": (25.0, 85.0)}
-        duties = [70, 70, 40, 55, 55, 55]
+        duties = [70, 70, 40, 55, 55, 55]   # over cpu 40-100 %, intake 40-100 %, exhaust 25-85 %
         s = {"fans": [{"duty": d} for d in duties], "intake_pwm": 102, "gpu": None}
-        level = lambda src: engine.source_level(src, s, 40, [(40, 40), (72, 100)], engine.RANGES, ranges)
+        level = lambda src: engine.source_level(src, s, engine.RANGES, self.chains)
         self.assertEqual((level("cpu-fans"), level("exhaust-fans"), level("max-fans")), (0.5, 0.5, 0.5))
         s["fans"][0]["duty"] = None
         self.assertEqual(level("cpu-fans"), None)

@@ -48,7 +48,7 @@ Panel {
       out.push(strings.t("health.engine").arg(service.lastError !== "" ? service.lastError : strings.t("health.engine.crashed")))
     }
     for (const key in health)
-      if (health[key] !== "ok" && health[key] !== "defaults")
+      if (health[key] !== "ok")
         out.push(strings.t("health." + key).arg(health[key]))
     if (service && service.resetError !== "")
       out.push(strings.t("health.reset").arg(service.resetError))
@@ -460,17 +460,13 @@ Panel {
     return [0, 1, 1]
   }
   // Stops are stored 0..1 and shown in the units of the previewed LED's source, as mystic-sync's composer did:
-  // degrees or load across its range, fan duty from the curve's floor, and % of range for hottest/busiest/off.
+  // degrees or load across its range, fan duty across its curve's range, and % of range for hottest/busiest/off.
   readonly property string cSource: service ? (cLed === "gpu" ? service.gpuSource : service.caseSource) : ""
   readonly property var cRange: service && service.ranges[cSource] !== undefined ? service.ranges[cSource] : null
-  // A fan role's source spans that role's curve (cpu-fans, exhaust-fans); fans and gpu-curve span the intake's floor.
-  readonly property var cRoleRange: {
-    const role = { "cpu-fans": "cpu", "exhaust-fans": "exhaust" }[cSource]
-    return role && service && service.roles[role] ? service.roles[role].range : null
-  }
-  readonly property string cUnit: cRange ? (cSource.indexOf("temp") >= 0 ? "temp" : "load")
-    : (cSource === "fans" || cSource === "gpu-curve" || cRoleRange) ? "duty" : "range"
-  readonly property var cSpan: cRange ? cRange : cRoleRange ? cRoleRange : (cUnit === "duty" ? [service.floor, 100] : [0, 100])
+  // A fan source spans its own curve's lowest to highest duty (fans, cpu-fans, exhaust-fans, gpu-curve).
+  readonly property var cRoleRange: service && service.spans[cSource] !== undefined ? service.spans[cSource] : null
+  readonly property string cUnit: cRange ? (cSource.indexOf("temp") >= 0 ? "temp" : "load") : cRoleRange ? "duty" : "range"
+  readonly property var cSpan: cRange ? cRange : cRoleRange ? cRoleRange : [0, 100]
   // The lowest and highest reading the engine has seen for this source since it started.
   readonly property var cSeen: cRange && service.seen[cSource] !== undefined ? service.seen[cSource] : null
   function valueLabel(v) {
@@ -2206,6 +2202,7 @@ Panel {
               font.pixelSize: Style.font.caption
               text: root.cUnit === "duty"
                 ? strings.t("composer.note.duty").arg(Commons.I18n.formatNumber(Math.round(root.cSpan[0])))
+                    .arg(Commons.I18n.formatNumber(Math.round(root.cSpan[1])))
                 : strings.t("composer.note.range")
             }
 

@@ -69,7 +69,7 @@ Times are for the agent doing the work, verification included.
 3. L5: while `identify.json` exists, the 60 s CoolerControl timer submits `recover` again.
    → verify: a test where the first PUT fails and the retry succeeds.
 
-### 2. One CoolerControl loader and full-range fan colours (about 1.5 h)
+### 2. One CoolerControl loader and full-range fan colours (about 1.5 h) — done
 
 1. S5: one function parses `config.toml` once per mtime and returns chains, roles and role ranges. Delete
    `load_curves`, `load_chains`, `load_roles`, `refresh_curves`.

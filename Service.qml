@@ -38,7 +38,8 @@ Item {
   readonly property bool dark: Boolean(status.dark)
   readonly property bool paused: status.enabled === false
   readonly property var ranges: status.ranges !== undefined ? status.ranges : ({})
-  readonly property real floor: status.floor !== undefined ? Number(status.floor) : 30
+  // The duty range each fan source runs over (engine.py fan_span): {"fans": [lo, hi], ...}.
+  readonly property var spans: status.spans !== undefined ? status.spans : ({})
   readonly property var headers: status.headers !== undefined ? status.headers : ({})
   readonly property var seen: status.seen !== undefined ? status.seen : ({})
   readonly property string restBoard: status.rest_board !== undefined ? String(status.rest_board) : "rainbow-wave"
@@ -59,11 +60,10 @@ Item {
   property string _palettesJson: ""
   readonly property var configErrors: status.config_errors !== undefined ? status.config_errors : []
   readonly property string resetError: status.reset_error !== undefined ? String(status.reset_error) : ""
-  // "defaults" only means CoolerControl's config was unreadable, which the engine covers for.
   readonly property bool healthy: {
     if (resetError !== "") return false
     for (const key in health)
-      if (health[key] !== "ok" && health[key] !== "defaults") return false
+      if (health[key] !== "ok") return false
     return engineRunning
   }
 

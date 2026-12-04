@@ -6,10 +6,10 @@ lighting health in the bar. It talks to the hardware directly (USB HID and
 I²C) from one stdlib-only Python script; no OpenRGB server.
 
 - Each LED follows a source: `fans` (the intake fans' duty from CoolerControl),
-  `cpu-fans` and `exhaust-fans` (that role's duty across its own curve's range, so
-  the colour spans it after any edit, preset or pressure change), `max-fans` (the
-  busiest of the three roles),
-  `gpu-curve` (the GPU fan curve's duty at the junction temperature),
+  `cpu-fans` and `exhaust-fans` (that role's duty), `max-fans` (the busiest of the
+  three roles), `gpu-curve` (the duty the intake's GPU curve asks for at the junction
+  temperature); each spans its own curve's lowest to highest duty, so the palette's top
+  colour stays reachable after any edit, preset or pressure change;
   `cpu-temp`, `gpu-temp`, `cpu-load`, `gpu-load`, `hottest` / `busiest`
   (whichever of CPU and GPU is further into its range) or `off` (that LED dark).
   Temperatures and loads map through editable ranges.

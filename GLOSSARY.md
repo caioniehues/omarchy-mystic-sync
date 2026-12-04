@@ -12,7 +12,7 @@ _Avoid_: metric, value
 What a LED follows: the intake fans' duty (`fans`), the GPU fan curve (`gpu-curve`), one reading, the hottest or busiest of CPU and GPU, or nothing (`off`).
 
 **Range**:
-The span of readings, low to high, that is mapped onto a palette. Temperatures and loads have one each; `fans` and `gpu-curve` run from CoolerControl's floor duty to 100 %.
+The span of readings, low to high, that is mapped onto a palette. Temperatures and loads have one each; a fan source (`fans`, `cpu-fans`, `exhaust-fans`, `gpu-curve`) runs from its CoolerControl curve's lowest duty to its highest.
 
 **Level**:
 A reading placed within its range, from 0 at low to 1 at high.
