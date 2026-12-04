@@ -51,13 +51,16 @@ Machine: MSI B650 GAMING PLUS WIFI (MS-7E26), Ryzen 5 7600X, Sapphire RX 7800 XT
   firmware queries). GET 0x80-0x82 returns a 16-byte pattern repeated 15× (`ff ff ff ff 1a ff 00 00 2a 00 ff 00 80 00 1e 00`),
   meaning unknown. GET 0x53 and 0xA0-0xA2 return the previous reply's buffer: **readback is not trustworthy**.
 - Board **keeps the last frame** when the stream stops (verified ≥30 s). No keepalive needed.
-- usb-rea issues: MCP `hid_descriptor` fails for descriptors >127 B (`Path(hex).exists()` → ENAMETOOLONG; the CLI
-  with the sysfs path works). `capture_start` needs `dumpcap` (group `wireshark`, user not in it) → captured with
-  `sudo dumpcap -i usbmon6` instead.
+- usb-rea 0.7.14 issues: `hid_descriptor` fails for hex descriptors >127 B in MCP and CLI (`Path(hex).exists()` →
+  ENAMETOOLONG); the CLI with the sysfs path works. `wireshark_dissector` output for this board does not load
+  ("too many local variables (limit is 200)") and checks the false `xor8`, so `docs/usb/mystic-light.lua` is
+  hand-written instead. `capture_start` works without sudo: the user is in group `wireshark`.
+- usbmon gives every URB submit the status `-115` (`-EINPROGRESS`); only the completion carries the result. Filter
+  real failures with `usb.urb_type == 'C' && usb.urb_status != 0`. A 67 s capture (2026-12-03) had 287/287 frames OK.
 
 ## Pitfalls seen
 - The controller **wedged** after heavy experimental traffic: it stopped redrawing even valid writes.
-  `sudo usbreset 0db0:0076` recovered it. The engine resets it on every start and from the popup's Reset LEDs button.
+  `sudo usbreset 0db0:0076` recovered it. The engine resets it once per boot and from the popup's Reset LEDs button.
 - Static mode (0x52 only): the board stores colours but redraws inconsistently, and forced redraws blink. Don't use it.
 - OpenRGB: per-board table for 0x7E26 assumes 0 onboard/2 JRGB layout; its Direct mode didn't work reliably here
   and its CLI static path sometimes sends no set report at all (seen with Frida hooks on hidapi). mystic-sync later
@@ -68,17 +71,19 @@ Machine: MSI B650 GAMING PLUS WIFI (MS-7E26), Ryzen 5 7600X, Sapphire RX 7800 XT
 ## Lessons from building the engine
 - **The board drops a frame sent right after the enable report.** Enable, 50 ms pause, frame works; the engine waits
   100 ms (`SETTLE`) and resends the current frame every second (`REFRESH`) so one lost frame can't leave it dark.
-- **Cold boot:** the enable did not always engage without a USB reset, so the engine resets the board on every
-  start. That blinks the LEDs on each shell restart (accepted).
-- **The GPU chip keeps its colour** when writes stop; only changed R/G/B registers are written.
+- **Cold boot:** the enable did not always engage without a USB reset, so the engine resets the board once per
+  boot (`boot_reset`: the boot_id goes to `$XDG_RUNTIME_DIR/thermal-rgb-board-reset`). It used to reset on every
+  start, and each reset is a kernel `reset full-speed USB device` line that the usb-health bar widget counts.
+- **1-step changes are invisible.** A slow temperature drift changed the colour by 1/255 per frame, 32 times out
+  of 277 back and forth. The board only gets a change of 2 or more (`MIN_STEP`); `REFRESH` sends the exact frame.
+- **The GPU chip keeps its colour** when writes stop; only changed R/G/B registers and hardware brightness (`0x3E`, 6–100) are written. Mystic Light uses perceptual `γ = 2.2` software brightness scaling (`gamma_scale`).
 - **Colour follows CoolerControl's duty**, so it is as fast-up/slow-down as the fans. All-core `stress-ng` tops out at
   about 74 % intake duty (yellow-green); red needs the curve's 100 % point (Tctl 93 °C or GPU junction 100 °C).
   Stress run, Tctl °C / intake duty / colour: idle 49 / 30 % / `#0000ff`; plateau 87.6 / 74 % / `#c3ff00`;
   cooling 59 / 46 % / `#00e8ff`.
 - **Tint:** no correction is worth having. Blue is purple on the second fan model (splitter limit); the GPU bar is
   pink at white. The `violet` palette uses only colours that match on both fan models.
-- **Users' ACLs:** OpenRGB's udev rules give the user rw on the board's hidraw node, the GPU's i2c bus and the board's
-  USB node (for the reset). Keep the `openrgb` package installed for them.
+- **Users' ACLs:** Either install the standalone `99-thermal-rgb.rules` in `/etc/udev/rules.d/` (grants `uaccess` on `0db0:0076` hidraw/USB and the `1da2:d475` OEM I²C bus) or keep the `openrgb` package installed for its udev rules.
 - **Cost:** about 0.5 % of one core (`ps`, first 108 s including a load ramp).
 
 ## Omarchy plugin gotchas

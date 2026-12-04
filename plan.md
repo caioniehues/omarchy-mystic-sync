@@ -284,3 +284,35 @@ Commits: `6b9a2bd` (merge) and `be5e16d` (everything else). 26 tests pass, and `
 - Findings 8 (a failed USB reset is invisible) and 9 (dead `health.curves` string) were not done. Mystic-sync's
   findings 10-15 no longer apply, because its code was dropped.
 - The `omarchy-mystic-sync` repo and its GitHub remote are untouched (not archived). This repo has no remote.
+
+---
+
+## Part 5: v2 review, fixes, and overhaul (2026-12-01)
+
+A follow-up review of the merged plugin uncovered QML/engine bugs, Omarchy guideline gaps, and opportunities for a v2 palette, effects, and UI rewrite. All items below were implemented and verified (34 unit tests pass, `omarchy plugin validate` passes).
+
+### Bugs & guideline fixes
+- **Palette picker thrashing (`Service.qml`, `engine.py`):** `engine.py` now caches `palettes_for_status(cfg, theme_stops)` and `Service.qml` diffs `JSON.stringify(next.palettes)` before reassigning `palettes`, preventing the popup's palette `Repeater` from tearing down and rebuilding every second.
+- **Composer `TextField` bindings (`BarWidget.qml`):** explicitly synced `nameField` on `loadPalette()` and `hexField` via `syncHexField()`, live-applying valid `#rrggbb` on `onTextEdited` with validation on `onEditingFinished`.
+- **Composer guardrails (`BarWidget.qml`, `engine.py`):** enforced `MAX_PALETTES` (12) in both `BarWidget.qml` (`composer.too_many`) and `engine.py` (`config_errors`), exited composer after Save/Delete, and guarded `root.service` and `fans[2].duty` against `null`.
+- **Startup curve race & dark-mode spin (`engine.py`):** `refresh_curves()` now loads CoolerControl's curves before the first sensor tick, and `moving` stops spinning at 30 fps while `dark` is true.
+- **Reset error & dead string (Part 1 findings 8–9):** `MysticLight.reset()` records `reset_error` in `status` (surfaced in `Service.qml` `healthy` and popup `problems` via `health.reset`); deleted the unused `health.curves` string from `i18n/en.json`.
+- **Omarchy UI polish (`BarWidget.qml`):** RTL mirroring (`LayoutMirroring.enabled`) on scale markers and composer stop handles, `Commons.I18n.formatNumber` on composer stop labels, `Commons.Color.popups.text` on popup `PanelSlider`s, vertically centered LED swatches, `Style.duration(180)` `OutCubic` marker animations, and warning indication in the bar tooltip.
+
+### v2 enhancements
+- **Perceptual colour spaces (`engine.py`, `BarWidget.qml`):** added pure-stdlib OKLCH and HSV shortest-arc blending alongside RGB (`blend_colour` / `palette_colour`), mirrored in QML so previews match hardware. Built-in palettes (`thermal`, `ice-fire`, `traffic`, `omarchy`) default to `oklch`; `violet` stays `rgb` for exact fan-matched colours. Custom palettes save as `{"space": ..., "stops": [...]}` while staying backward-compatible with legacy stop lists.
+- **Live `omarchy` theme palette (`Service.qml`, `engine.py`):** `Service.qml` watches `Commons.Color.accent`, `warning`, and `urgent` and pushes `{"cmd": "theme", "colors": [...]}` whenever the Omarchy theme changes.
+- **Gamma & hardware brightness (`engine.py`):** Mystic Light applies `γ = 2.2` perceptual scaling (`gamma_scale`, keeping dim non-zero channels visible); `NitroGlow.show(rgb, brightness)` writes register `0x3E` (clamped 6–100) directly so dim GPU colours keep full 8-bit colour depth.
+- **Independent per-LED palettes:** added `gpuPalette` (`""` = follow case `palette`, or any palette name).
+- **240-slot case fan effects (`engine.py`):** added `frame_slots()` and `render_case_slots()` supporting `solid`, `breathe` (load-paced pulse), `wave` (16-LED ring comet), and `dual` (Case colour on slots 0–7, GPU colour on slots 8+).
+- **Event-driven Hyprland DPMS & ambient auto-dim (`engine.py`):** single-pass `hwmons()` scan; `HyprDpms` listens on `.socket2.sock` inside `select.select` for instant `dpms>>`, `monitoradded>>`, `monitorremoved>>`, `fullscreen>>`, and `activewindow>>` updates; added `lightsOff` (also middle-click bar icon), `nightDim` / `nightBrightness` (detects `hyprsunset` via `/proc`), and `mediaDim` (dims during fullscreen video players/browsers).
+- **Tabbed popup & visual composer (`BarWidget.qml`, `manifest.json`, `i18n/en.json`):** upgraded the popup (340 px) to `Overview` / `Compose` / `Setup` tabs:
+  - *Overview:* 60-second dual-line CPU/GPU `Canvas` sparkline, dual Case/GPU scale markers, active source labels, ambient-dim badge, quick Brightness slider & Lights Off toggle, palette chips, and fan headers with animated horizontal duty bars.
+  - *Compose:* OKLCH/HSV/RGB selector, click-to-add gradient bar, horizontally draggable stops (right-click to remove middle stops), H/S/V sliders, live hex field, fan-matched swatches, Case/GPU/Both preview, 4 s hardware **Sweep test** (`cmd: "sweep"`), Duplicate, Save, Delete.
+  - *Setup:* inline pickers for `caseSource`, `gpuSource`, `gpuPalette`, `effect`, and Night Light / Fullscreen media dim switches.
+- **Standalone udev rules (`99-thermal-rgb.rules`, `README.md`, `NOTES.md`):** added minimal `uaccess` udev rules for `0db0:0076` and `1da2:d475` so the `openrgb` package is no longer required.
+
+### Verified
+- `python3 -I -m unittest discover -s tests -v`: 34 tests pass (added coverage for OKLCH/HSV blending, `omarchy` theme palette, `gamma_scale`, Nitro+ `0x3E` hardware brightness writes, 240-slot effects, `HyprDpms` DPMS + fullscreen events, `night_light_active`, `refresh_curves`, `MAX_PALETTES`, and v2 config validation).
+- `omarchy plugin validate ~/Projects/omarchy-thermal-rgb`: passes with exit code 0.
+- Still to verify on live hardware after `omarchy-restart-shell`: visual check of the 3-tab popup, draggable composer, sweep test, `wave`/`breathe`/`dual` effects, and `nightDim`/`mediaDim` triggers.

@@ -1,12 +1,10 @@
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import qs.Commons as Commons
 
-// The plugin's service: runs engine.py, which turns the intake fans' duty and the
-// GPU junction temperature into LED colours and drives the Mystic Light board and
-// the Nitro Glow GPU LED. The engine prints one JSON status line per second,
-// takes {"cmd":"reset"}, {"cmd":"config",...} (the widget's settings) and
-// {"cmd":"preview",...} on stdin, and exits when its stdin closes.
+// The plugin's service: runs engine.py, which turns sources into LED colours and
+// drives the MSI Mystic Light board and Sapphire Nitro Glow GPU LED.
 Item {
   id: root
   visible: false
@@ -22,15 +20,29 @@ Item {
   readonly property var gpu: status.gpu !== undefined ? status.gpu : null
   readonly property var hot: status.hot !== undefined ? status.hot : null
   readonly property var fans: status.fans !== undefined ? status.fans : []
+  readonly property var history: status.history !== undefined ? status.history : []
   readonly property string caseColor: status.case !== undefined ? String(status.case) : ""
   readonly property string gpuColor: status.gpu_led !== undefined ? String(status.gpu_led) : ""
   readonly property real progress: status.x !== undefined ? Number(status.x) : 0
-  readonly property var health: status.health !== undefined ? status.health : ({})
+  readonly property real gpuProgress: status.gpu_x !== undefined ? Number(status.gpu_x) : 0
+  readonly property bool dark: Boolean(status.dark)
+  readonly property bool lightsOff: Boolean(status.lights_off)
+  readonly property int brightness: status.brightness !== undefined ? Number(status.brightness) : 100
+  readonly property string ambientDim: status.ambient_dim !== undefined ? String(status.ambient_dim) : ""
+  readonly property string caseSource: status.case_source !== undefined ? String(status.case_source) : "fans"
+  readonly property string gpuSource: status.gpu_source !== undefined ? String(status.gpu_source) : "gpu-curve"
   readonly property string palette: status.palette !== undefined ? String(status.palette) : "hue"
-  readonly property var palettes: status.palettes !== undefined ? status.palettes : ({})
+  readonly property string gpuPalette: status.gpu_palette !== undefined ? String(status.gpu_palette) : ""
+  readonly property string effect: status.effect !== undefined ? String(status.effect) : "solid"
+  readonly property var health: status.health !== undefined ? status.health : ({})
+  // Updated only when the palette map changes, so the popup's palette picker doesn't rebuild every second.
+  property var palettes: ({})
+  property string _palettesJson: ""
   readonly property var configErrors: status.config_errors !== undefined ? status.config_errors : []
+  readonly property string resetError: status.reset_error !== undefined ? String(status.reset_error) : ""
   // "defaults" only means CoolerControl's config was unreadable, which the engine covers for.
   readonly property bool healthy: {
+    if (resetError !== "") return false
     for (var key in health)
       if (health[key] !== "ok" && health[key] !== "defaults") return false
     return engineRunning
@@ -40,6 +52,22 @@ Item {
   property string lastError: ""
   property int restartDelay: 2
   property double startedAt: 0
+
+  function colorToHex(c) {
+    function ch(v) { return ("0" + Math.max(0, Math.min(255, Math.round(v * 255))).toString(16)).slice(-2) }
+    return "#" + ch(c.r) + ch(c.g) + ch(c.b)
+  }
+
+  readonly property var themeColors: [
+    colorToHex(Commons.Color.accent),
+    colorToHex(Commons.Color.warning),
+    colorToHex(Commons.Color.urgent)
+  ]
+  onThemeColorsChanged: sendTheme()
+
+  function sendTheme() {
+    if (engine.running) engine.write(JSON.stringify({ cmd: "theme", colors: themeColors }) + "\n")
+  }
 
   function resetLeds() {
     if (engine.running) engine.write("{\"cmd\":\"reset\"}\n")
@@ -57,11 +85,15 @@ Item {
     if (engine.running) engine.write(JSON.stringify(msg) + "\n")
   }
 
-  // Shows a colour on one LED ("case" or "gpu") for the palette composer; "" ends it.
+  // Shows a colour on one or both LEDs ("case", "gpu", "both") for the composer; "" ends it.
   property var previewing: null
   function preview(led, color) {
     previewing = color !== "" ? { cmd: "preview", led: led, color: color } : null
     if (engine.running) engine.write(JSON.stringify(previewing || { cmd: "preview" }) + "\n")
+  }
+  function sweep(led, stops, space) {
+    previewing = null
+    if (engine.running) engine.write(JSON.stringify({ cmd: "sweep", led: led, stops: stops, space: space }) + "\n")
   }
   Timer {  // the engine drops a preview after 3 s, so a closed shell can't leave it stuck
     interval: 1000
@@ -80,6 +112,7 @@ Item {
     onStarted: {
       root.engineRunning = true
       root.startedAt = Date.now()
+      root.sendTheme()
       root.sendConfig()
     }
     onExited: {
@@ -98,10 +131,17 @@ Item {
   }
 
   function readStatus(line) {
-    if (line.length > 8192) return
+    if (line.length > 16384) return
     try {
       var next = JSON.parse(line)
       if (!next || typeof next !== "object") return
+      if (next.palettes !== undefined) {
+        var pj = JSON.stringify(next.palettes)
+        if (pj !== _palettesJson) {
+          _palettesJson = pj
+          palettes = next.palettes
+        }
+      }
       status = next
       engineRunning = true
       lastError = ""

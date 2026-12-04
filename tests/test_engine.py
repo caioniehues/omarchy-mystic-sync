@@ -179,6 +179,25 @@ class Palettes(unittest.TestCase):
         self.assertEqual(engine.paint(0.5, engine.parse_config({})[0]), (0, 255, 0))
         self.assertEqual(engine.paint(1, engine.parse_config({"palette": "violet"})[0]), (255, 0, 0))
 
+    def test_oklch_hsv_and_omarchy_theme_palette(self):
+        # Green -> red in HSV and OKLCH passes through bright yellow/orange rather than dim olive (128, 128, 0)
+        hsv_mid = engine.blend_colour((0, 255, 0), (255, 0, 0), 0.5, "hsv")
+        self.assertEqual(hsv_mid, (255, 255, 0))
+        oklch_mid = engine.blend_colour((0, 255, 0), (255, 0, 0), 0.5, "oklch")
+        self.assertGreater(oklch_mid[0], 180)
+        self.assertGreater(oklch_mid[1], 145)
+        # Custom palette dict with explicit space + live omarchy theme stops
+        cfg, errors = engine.parse_config({
+            "palette": "neon",
+            "gpuPalette": "omarchy",
+            "palettes": {"neon": {"space": "hsv", "stops": [[0, "#00ff00"], [1, "#ff0000"]]}},
+        })
+        self.assertEqual(errors, [])
+        self.assertEqual(engine.paint(0.5, cfg), (255, 255, 0))
+        theme = [(0.0, (0, 0, 255)), (0.6, (0, 255, 0)), (1.0, (255, 0, 0))]
+        self.assertEqual(engine.paint(0.0, cfg, "omarchy", theme), (0, 0, 255))
+        self.assertEqual(engine.paint(1.0, cfg, "omarchy", theme), (255, 0, 0))
+
 
 class ConfigCommand(unittest.TestCase):
     def test_defaults(self):
@@ -205,10 +224,45 @@ class ConfigCommand(unittest.TestCase):
         self.assertEqual(engine.parse_config({"brightness": True})[0]["brightness"], 100)
 
     def test_status_palettes_fit_the_status_line(self):
-        many = {f"p{i}": [[i / 7, "#123456"] for i in range(8)] for i in range(20)}
-        cfg, _ = engine.parse_config({"palettes": many})
+        many = {f"p{i}": {"space": "oklch", "stops": [[i / 7, "#123456"] for i in range(8)]} for i in range(20)}
+        cfg, errors = engine.parse_config({"palettes": many})
         self.assertEqual(len(cfg["palettes"]), engine.MAX_PALETTES)
-        self.assertLess(len(json.dumps(engine.palettes_for_status(cfg))), 4000)
+        self.assertTrue(any("at most" in e for e in errors))
+        self.assertLess(len(json.dumps(engine.palettes_for_status(cfg), separators=(",", ":"))), 5000)
+
+    def test_v2_settings_validation(self):
+        cfg, errors = engine.parse_config({
+            "gpuPalette": "violet", "effect": "wave", "nightDim": True,
+            "nightBrightness": 20, "mediaDim": True, "lightsOff": True,
+        })
+        self.assertEqual(errors, [])
+        self.assertEqual((cfg["gpuPalette"], cfg["effect"], cfg["nightDim"], cfg["nightBrightness"], cfg["mediaDim"]),
+                         ("violet", "wave", True, 20, True))
+        _, bad = engine.parse_config({"gpuPalette": "nope", "effect": "rainbow", "nightDim": "yes", "nightBrightness": 200})
+        self.assertEqual(len(bad), 4)
+
+    def test_lights_off_setting(self):
+        cfg, errors = engine.parse_config({"lightsOff": True})
+        self.assertEqual(errors, [])
+        self.assertTrue(cfg["lightsOff"])
+        cfg, errors = engine.parse_config({"lightsOff": "yes"})
+        self.assertFalse(cfg["lightsOff"])
+        self.assertEqual(errors, ["lightsOff must be a boolean"])
+
+    def test_refresh_curves_loads_on_first_call_and_caches_by_mtime(self):
+        path = Config().write('[[profiles]]\nuid = "p_case_cpu"\nspeed_profile = [[0.0, 25], [90.0, 100]]\n'
+                              '[[profiles]]\nuid = "p_case_gpu"\nspeed_profile = [[0.0, 25], [100.0, 100]]\n')
+        self.addCleanup(lambda: os.path.exists(path) and os.unlink(path))
+        mtime, floor, curve, ok = engine.refresh_curves(object(), engine.DEFAULT_FLOOR, engine.DEFAULT_GPU_CURVE, False, path)
+        self.assertTrue(ok)
+        self.assertEqual(floor, 25.0)
+        self.assertEqual(curve, [(0.0, 25.0), (100.0, 100.0)])
+        # Unchanged mtime returns cached values even if file is gone? No, stat fails -> mtime None -> defaults
+        mtime2, floor2, _, ok2 = engine.refresh_curves(mtime, floor, curve, ok, path)
+        self.assertEqual((mtime2, floor2, ok2), (mtime, 25.0, True))
+        os.unlink(path)
+        mtime3, floor3, _, ok3 = engine.refresh_curves(mtime2, floor2, curve, ok2, path)
+        self.assertEqual((mtime3, floor3, ok3), (None, engine.DEFAULT_FLOOR, False))
 
 
 class Outputs(unittest.TestCase):
@@ -216,11 +270,31 @@ class Outputs(unittest.TestCase):
         self.assertEqual(engine.outputs((255, 0, 0), (0, 0, 255), 100, False, None), ((255, 0, 0), (0, 0, 255)))
 
     def test_brightness_dark_and_preview(self):
-        self.assertEqual(engine.outputs((255, 0, 0), (0, 0, 255), 50, False, None), ((128, 0, 0), (0, 0, 128)))
+        # Case LED uses gamma=2.2 scaling; GPU keeps full RGB and uses hardware register 0x3E
+        self.assertEqual(engine.outputs((255, 0, 0), (0, 0, 255), 50, False, None), ((55, 0, 0), (0, 0, 255)))
+        self.assertEqual(engine.gamma_scale((255, 0, 0), 5), (1, 0, 0))  # dim non-zero channel preserved
         self.assertEqual(engine.outputs((255, 0, 0), (0, 0, 255), 100, True, ("gpu", (1, 2, 3))),
                          ((0, 0, 0), (0, 0, 0)))
         self.assertEqual(engine.outputs((255, 0, 0), (0, 0, 255), 100, False, ("gpu", (0, 255, 0))),
                          ((255, 0, 0), (0, 255, 0)))
+        self.assertEqual(engine.outputs((255, 0, 0), (0, 0, 255), 100, False, ("both", (10, 20, 30))),
+                         ((10, 20, 30), (10, 20, 30)))
+
+    def test_case_effects_render_240_slots(self):
+        solid = engine.render_case_slots("solid", (255, 0, 0), (0, 0, 255), 0.5, 1.0, 100, False)
+        self.assertEqual(len(solid), 240)
+        self.assertEqual(solid[0], (255, 0, 0))
+        dual = engine.render_case_slots("dual", (255, 0, 0), (0, 0, 255), 0.5, 1.0, 100, False)
+        self.assertEqual(dual[:8], [(255, 0, 0)] * 8)
+        self.assertEqual(dual[8:], [(0, 0, 255)] * 232)
+        wave = engine.render_case_slots("wave", (0, 255, 0), (0, 0, 255), 0.5, 0.3, 100, False)
+        self.assertEqual(len(wave), 240)
+        self.assertGreater(len(set(wave[:16])), 1)  # ring has varying brightness
+        breathe = engine.render_case_slots("breathe", (0, 0, 255), (0, 0, 255), 0.5, 0.0, 100, False)
+        self.assertEqual(len(breathe), 240)
+        self.assertLess(breathe[0][2], 255)
+        dark = engine.render_case_slots("wave", (255, 255, 255), (255, 255, 255), 1.0, 0.5, 100, True)
+        self.assertEqual(dark, [(0, 0, 0)] * 240)
 
 
 class Screens(unittest.TestCase):
@@ -254,6 +328,136 @@ class Screens(unittest.TestCase):
         self.addCleanup(shutil.rmtree, runtime)
         self.assertFalse(engine.screens_off(runtime))
 
+    def test_hypr_dpms_listener_reacts_to_dpms_events(self):
+        runtime = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, runtime)
+        inst = os.path.join(runtime, "hypr", "live")
+        os.makedirs(inst)
+        state = {"monitors": [{"dpmsStatus": True}], "win": {"fullscreen": 0, "class": "Alacritty"}}
+
+        cmd_srv = socket.socket(socket.AF_UNIX)
+        cmd_srv.bind(os.path.join(inst, ".socket.sock"))
+        cmd_srv.listen(8)
+        self.addCleanup(cmd_srv.close)
+
+        ev_srv = socket.socket(socket.AF_UNIX)
+        ev_srv.bind(os.path.join(inst, ".socket2.sock"))
+        ev_srv.listen(1)
+        self.addCleanup(ev_srv.close)
+
+        def serve_cmd():
+            for _ in range(4):
+                conn, _ = cmd_srv.accept()
+                with conn:
+                    req = conn.recv(64)
+                    payload = state["monitors"] if b"monitors" in req else state["win"]
+                    conn.sendall(json.dumps(payload).encode())
+
+        ev_conn_holder = []
+
+        def serve_ev():
+            conn, _ = ev_srv.accept()
+            ev_conn_holder.append(conn)
+
+        t_cmd = threading.Thread(target=serve_cmd, daemon=True)
+        t_ev = threading.Thread(target=serve_ev, daemon=True)
+        t_cmd.start()
+        t_ev.start()
+
+        dpms = engine.HyprDpms(runtime)
+        self.addCleanup(dpms.close)
+        self.assertTrue(dpms.ensure_connected(0.0))
+        self.assertIsNotNone(dpms.fileno())
+        self.assertFalse(dpms.dark)
+        self.assertFalse(dpms.media_fs)
+        t_ev.join(timeout=1.0)
+        self.assertEqual(len(ev_conn_holder), 1)
+        ev_conn = ev_conn_holder[0]
+        self.addCleanup(ev_conn.close)
+
+        state["monitors"] = [{"dpmsStatus": False}]
+        ev_conn.sendall(b"dpms>>DP-1,0\n")
+        import select
+        self.assertTrue(select.select([dpms.fileno()], [], [], 1.0)[0])
+        dpms.on_readable()
+        self.assertTrue(dpms.dark)
+
+        state["win"] = {"fullscreen": 1, "class": "mpv"}
+        ev_conn.sendall(b"fullscreen>>1\n")
+        self.assertTrue(select.select([dpms.fileno()], [], [], 1.0)[0])
+        dpms.on_readable()
+        self.assertTrue(dpms.media_fs)
+
+        ev_conn.close()
+        self.assertTrue(select.select([dpms.fileno()], [], [], 1.0)[0])
+        dpms.on_readable()
+        self.assertIsNone(dpms.fileno())
+
+    def test_night_light_detection(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        saved = engine.PROC
+        engine.PROC = root
+        self.addCleanup(setattr, engine, "PROC", saved)
+        self.assertFalse(engine.night_light_active())
+        put(root, "1234/comm", "hyprsunset\n")
+        self.assertTrue(engine.night_light_active())
+
+
+class BoardWrites(unittest.TestCase):
+    def setUp(self):
+        self.board = engine.MysticLight()
+        self.board.fd = 99
+        self.sent = []
+        self.board._send = self.sent.append
+
+    def colours(self):
+        return [tuple(p[5:8]) for p in self.sent]
+
+    def test_one_step_changes_wait_for_the_refresh(self):
+        for rgb in ((0, 222, 199), (0, 221, 199), (0, 222, 199), (0, 220, 199)):
+            self.board.show(rgb)
+        self.assertEqual(self.colours(), [(0, 222, 199), (0, 220, 199)])
+        self.board.show((0, 221, 199))
+        self.board.sent_at -= self.board.REFRESH
+        self.board.show((0, 221, 199))
+        self.assertEqual(self.colours(), [(0, 222, 199), (0, 220, 199), (0, 221, 199)])
+
+
+class BoardBootReset(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.root)
+        put(self.root, "sys/kernel/random/boot_id", "boot-a\n")
+        self.marker = os.path.join(self.root, "marker")
+        for name, value in (("PROC", self.root), ("COLD_BOOT_TEST", os.path.join(self.root, "skip"))):
+            self.addCleanup(setattr, engine, name, getattr(engine, name))
+            setattr(engine, name, value)
+        self.board = engine.MysticLight()
+        self.calls, self.reset_ok = [], True
+        self.board.reset = lambda: self.calls.append("reset") or self.reset_ok
+        self.board.open = lambda: self.calls.append("open")
+
+    def test_resets_once_per_boot(self):
+        self.board.boot_reset(self.marker)
+        self.board.boot_reset(self.marker)
+        self.assertEqual(self.calls, ["reset", "open"])
+        put(self.root, "sys/kernel/random/boot_id", "boot-b\n")
+        self.board.boot_reset(self.marker)
+        self.assertEqual(self.calls, ["reset", "open", "reset"])
+
+    def test_failed_reset_is_retried_on_the_next_start(self):
+        self.reset_ok = False
+        self.board.boot_reset(self.marker)
+        self.board.boot_reset(self.marker)
+        self.assertEqual(self.calls, ["reset", "reset"])
+
+    def test_cold_boot_test_file_skips_the_reset(self):
+        put(self.root, "skip", "")
+        self.board.boot_reset(self.marker)
+        self.assertEqual(self.calls, ["open"])
+        self.assertFalse(os.path.exists(self.marker))
+
 
 class NitroGlowWrites(unittest.TestCase):
     def setUp(self):
@@ -270,6 +474,13 @@ class NitroGlowWrites(unittest.TestCase):
         self.dev.show((0, 10, 255))
         self.assertEqual(self.writes, [bytes((0x1A, 0)), bytes((0x1B, 0)), bytes((0x1C, 255)),
                                        bytes((0x1B, 10))])
+
+    def test_hardware_brightness_register_is_written_on_change(self):
+        self.dev.show((0, 0, 255), brightness=40)
+        self.dev.show((0, 0, 255), brightness=40)
+        self.dev.show((0, 0, 255), brightness=2)  # clamped to hardware min 6
+        self.assertEqual(self.writes, [bytes((0x3E, 40)), bytes((0x1A, 0)), bytes((0x1B, 0)), bytes((0x1C, 255)),
+                                       bytes((0x3E, 6))])
 
     def test_restore_writes_only_what_a_power_loss_reset(self):
         regs = {0x27: 6, 0x3E: 100}

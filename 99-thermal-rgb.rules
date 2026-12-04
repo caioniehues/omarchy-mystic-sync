@@ -1,0 +1,11 @@
+# Standalone udev rules for caio.thermal-rgb (replaces needing the openrgb package).
+# Install:
+#   sudo cp 99-thermal-rgb.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules && sudo udevadm trigger
+
+# MSI Mystic Light 185-byte controller (USB 0db0:0076): hidraw + USB reset node
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="0db0", ATTRS{idProduct}=="0076", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="0db0", ATTR{idProduct}=="0076", TAG+="uaccess"
+
+# Sapphire RX 7800 XT Nitro+ (PCI subsystem 1da2:d475): AMDGPU OEM I2C bus
+SUBSYSTEM=="i2c-dev", ATTR{name}=="AMDGPU DM i2c OEM bus", ATTRS{subsystem_vendor}=="0x1da2", ATTRS{subsystem_device}=="0xd475", TAG+="uaccess"

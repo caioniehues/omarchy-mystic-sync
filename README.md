@@ -8,14 +8,19 @@ I²C) from one stdlib-only Python script; no OpenRGB server.
 - Each LED follows a source: `fans` (the intake fans' duty from CoolerControl),
   `gpu-curve` (the GPU fan curve's duty at the junction temperature),
   `cpu-temp`, `gpu-temp`, `cpu-load` or `gpu-load`.
-- The level runs through a palette (`hue`, `thermal`, `ice-fire`, `traffic`,
-  `violet`, or your own) and is eased over about a second, so colours drift
-  instead of flickering.
-- When Hyprland turns every screen off, the LEDs go dark; they come back
-  within a quarter second of the screens.
-- The popup shows temperatures, each fan header, the palette with a marker at
-  the current level, a palette picker and a palette composer that shows the
-  selected stop live on the LEDs.
+- The level runs through an OKLCH, HSV, or RGB palette (`hue`, `omarchy` synced
+  live to your active Omarchy theme, `thermal`, `ice-fire`, `traffic`, `violet`,
+  or your own), with optional independent palettes for Case and GPU, gamma-corrected
+  brightness (and hardware brightness `0x3E` on the Nitro+), and smooth 30 fps easing.
+- Case fans support `solid`, `breathe`, `wave`, and `dual` (two-zone) effects
+  over the 240-LED per-slot stream.
+- Ambient awareness: goes dark when Hyprland turns every screen off (via
+  `.socket2.sock`), optionally dims with Night Light (`hyprsunset`), and
+  optionally turns off during fullscreen media playback.
+- The tabbed popup (`Overview` / `Compose` / `Setup`) shows a 60 s CPU/GPU
+  thermal sparkline, dual-marker palette scale, quick brightness & lights toggle,
+  fan headers with duty bars, inline source/effect/ambient controls, and a
+  draggable-stop HSV palette composer with live hardware sweep testing.
 
 Built for an MSI B650 GAMING PLUS WIFI (MS-7E26, a 185-byte Mystic Light board)
 with a Sapphire Radeon RX 7800 XT Nitro+. Other boards and cards are not
@@ -25,25 +30,29 @@ supported: the GPU LED is only written on that card's PCI subsystem
 ## How it works
 
 ```
-/sys hwmon (k10temp, amdgpu, nct6687) ─┐                      ┌─ 0x53 frames → /dev/hidraw* → Mystic Light → fans
+/sys hwmon (k10temp, amdgpu, nct6687) ─┐                      ┌─ 0x53 frames (240 slots) → /dev/hidraw* → Mystic Light → fans
 /proc/stat, gpu_busy_percent ──────────┼─ engine.py (4 Hz) ───┤
-/etc/coolercontrol/config.toml ────────┘   ≤ 30 fps easing    └─ regs 0x1A-0x1C → /dev/i2c-N → Nitro Glow → GPU LED
-          stdout: one JSON status line per second   ▲ stdin: reset, config, preview
+/etc/coolercontrol/config.toml ────────┤   ≤ 30 fps easing    └─ regs 0x1A-0x1C, 0x3E → /dev/i2c-N → Nitro Glow → GPU LED
+Hyprland .socket2.sock, /proc (night) ─┘
+          stdout: one JSON status line per second   ▲ stdin: reset, config, theme, preview, sweep
                         ▼                            │
                  Service.qml ◄──── settings ──── BarWidget.qml
 ```
 
 The plugin's service runs `engine.py` as a child process and restarts it if it
-dies. At start the engine USB-resets the board (it does not always take the
-per-LED mode otherwise), so the LEDs blink once on every shell restart.
+dies. On its first start after boot the engine USB-resets the board (it does not
+always take the per-LED mode otherwise), so the LEDs blink once per boot.
 
 ## Install
 
-Needs `python3`, the `openrgb` package (only for its udev rules, which give
-your user the hidraw, I²C and USB permissions), `nct6687d-dkms-git` for the fan
-sensors, and CoolerControl for the fan curves.
+Needs `python3`, `nct6687d-dkms-git` for the fan sensors, CoolerControl for the
+fan curves, and udev permissions for hidraw/USB/I²C — either the included
+standalone [99-thermal-rgb.rules](99-thermal-rgb.rules) or the `openrgb` package:
 
 ```sh
+sudo cp ~/Projects/omarchy-thermal-rgb/99-thermal-rgb.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules && sudo udevadm trigger
+
 ln -s ~/Projects/omarchy-thermal-rgb ~/.config/omarchy/plugins/caio.thermal-rgb
 omarchy plugin enable caio.thermal-rgb
 omarchy bar put caio.thermal-rgb --section right
@@ -61,9 +70,15 @@ In the widget's settings (stored in `shell.json` with the bar entry):
 |---|---|---|
 | `caseSource` | what the case fans follow | `fans` |
 | `gpuSource` | what the GPU LED follows | `gpu-curve` |
-| `palette` | palette name | `hue` |
-| `brightness` | 5–100 % | `100` |
-| `palettes` | custom palettes from the composer: name → 2–8 `[position 0..1, "#rrggbb"]` stops | `{}` |
+| `palette` | case palette name (`hue`, `omarchy`, `thermal`, `ice-fire`, `traffic`, `violet`, or custom) | `hue` |
+| `gpuPalette` | independent GPU palette name, or `""` to follow `palette` | `""` |
+| `effect` | case fan effect (`solid`, `breathe`, `wave`, `dual`) | `solid` |
+| `brightness` | 0–100 % (gamma-corrected on case, hardware `0x3E` on GPU) | `100` |
+| `lightsOff` | keep LEDs dark even while screens are on (also middle-click bar icon) | `false` |
+| `nightDim` | cap brightness while `hyprsunset` (Night Light) is active | `false` |
+| `nightBrightness` | brightness cap (%) during Night Light | `25` |
+| `mediaDim` | turn LEDs off during fullscreen media players/browsers | `false` |
+| `palettes` | custom palettes from the composer: name → `{"space": "oklch"\|"hsv"\|"rgb", "stops": [...]}` | `{}` |
 
 `cpu-temp` maps 40–90 °C, `gpu-temp` 40–100 °C (junction), loads 0–100 %.
 Invalid settings fall back to the defaults and show as a warning in the popup.
@@ -78,7 +93,9 @@ Invalid settings fall back to the defaults and show as a warning in the popup.
   The register map is in `docs/nitro-glow.md`.
 - **The fans share one LED stream.** The six intake fans are on a parallel
   splitter: every fan gets the same data from LED 1, so per-fan colours are
-  impossible. The engine fills all 240 slots with one colour.
+  impossible. `solid` and `breathe` fill all 240 slots with one colour; `wave`
+  animates a 16-LED ring pattern across each fan, and `dual` puts the case
+  colour on slots 0–7 and the GPU colour on slots 8+.
 - **Mixed fan models render colours differently.** Fans 4–6 have a much
   stronger blue. Pure red, green, blue, blue-violet, purple and magenta match on
   both; anything mixing green, or red with a little blue, comes out bluer on
@@ -91,7 +108,9 @@ Invalid settings fall back to the defaults and show as a warning in the popup.
 - **Device numbers change between boots** (`hidraw0` → `hidraw6`, `i2c-7` →
   `i2c-10`). Everything is found by name: hwmon by `name`, the board by USB id
   `0db0:0076`, the GPU bus by name plus PCI subsystem.
-- More protocol evidence, captures and gotchas: `NOTES.md`, `docs/usb/`.
+- More protocol evidence, captures and gotchas: `NOTES.md`, `docs/usb/`. To decode
+  the board's reports in Wireshark, load `docs/usb/mystic-light.lua`
+  (`wireshark -X lua_script:docs/usb/mystic-light.lua capture.pcapng`).
 
 ## Tests
 

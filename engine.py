@@ -4,11 +4,12 @@
 Turns a source (by default the intake fans' duty) into a colour from a palette
 and streams it to the MSI Mystic Light controller, and another source (by
 default the GPU curve's duty at the junction temperature) to the Sapphire Nitro
-Glow GPU LED. Both go dark while Hyprland has every screen off. Prints one JSON
-status line per second, reads JSON commands ({"cmd": "reset"}, {"cmd": "config",
-...}, {"cmd": "preview", ...}) from stdin, and exits on EOF. Protocol and
-hardware notes: NOTES.md and docs/nitro-glow.md.
+Glow GPU LED. Supports OKLCH/HSV/RGB palettes, live Omarchy theme sync, gamma
+brightness + Nitro+ hardware brightness, animated case fan effects, ambient
+auto-dim (Hyprland DPMS, Night Light, fullscreen media), and 60 s thermal
+history. Protocol and hardware notes: NOTES.md and docs/nitro-glow.md.
 """
+import collections
 import colorsys
 import ctypes
 import fcntl
@@ -29,8 +30,9 @@ DEV = "/dev"
 PROC = "/proc"
 COOLERCONTROL_CONFIG = "/etc/coolercontrol/config.toml"
 TAU = 1.0     # seconds for the colour to cover 63 % of a change
-FPS = 30      # frame rate while the colour is moving
+FPS = 30      # frame rate while the colour or effect is moving
 SENSE = 0.25  # sensor read interval, seconds
+GAMMA = 2.2   # perceptual brightness curve for Mystic Light LEDs
 # Fallbacks when CoolerControl's config can't be read (the points of 2026-11-29).
 DEFAULT_FLOOR = 30.0
 DEFAULT_GPU_CURVE = [(0.0, 30), (60.0, 30), (75.0, 40), (85.0, 55), (95.0, 80), (100.0, 100)]
@@ -41,11 +43,17 @@ I2C_SLAVE, I2C_SMBUS = 0x0703, 0x0720  # linux/i2c-dev.h
 I2C_SMBUS_READ, I2C_SMBUS_BYTE_DATA = 1, 2
 NITRO_BUS = "AMDGPU DM i2c OEM bus"
 NITRO_CARD = ("0x1da2", "0xd475")  # PCI subsystem of the RX 7800 XT Nitro+: don't write to another card's chip
+# Temporary, for the cold-boot test: while this file exists the engine skips its once-per-boot USB reset.
+COLD_BOOT_TEST = os.path.expanduser("~/.cache/thermal-rgb-skip-boot-reset")
 
 SOURCES = ("fans", "gpu-curve", "cpu-temp", "gpu-temp", "cpu-load", "gpu-load")
-# shortcut: fixed ranges for the temperature/load sources, make them settings if these don't fit
+EFFECTS = ("solid", "breathe", "wave", "dual")
+SPACES = ("oklch", "hsv", "rgb")
 RANGES = {"cpu-temp": (40, 90), "gpu-temp": (40, 100), "cpu-load": (0, 100), "gpu-load": (0, 100)}
-# "hue" is colour() itself; the rest are (position 0..1, (r, g, b)) stops, from omarchy-mystic-sync.
+MEDIA_CLASSES = ("mpv", "vlc", "celluloid", "totem", "firefox", "chromium", "google-chrome",
+                 "brave-browser", "zen", "librewolf", "freetube", "kodi", "jellyfinmediaplayer")
+
+# Built-in stop lists (kept as lists for compatibility); blend spaces are in PALETTE_SPACES.
 PALETTES = {
     "thermal": [(0.0, (0, 90, 255)), (0.35, (0, 220, 200)), (0.55, (0, 255, 60)),
                 (0.75, (255, 200, 0)), (0.88, (255, 90, 0)), (1.0, (255, 0, 0))],
@@ -55,10 +63,26 @@ PALETTES = {
     "violet": [(0.0, (0, 0, 255)), (0.3, (90, 0, 255)), (0.6, (180, 0, 255)), (0.85, (255, 0, 255)),
                (0.9, (255, 0, 0)), (1.0, (255, 0, 0))],
 }
-DEFAULT_CONFIG = {"caseSource": "fans", "gpuSource": "gpu-curve", "palette": "hue", "brightness": 100,
-                  "palettes": {}}
-MAX_PALETTES = 12     # keeps the status line (palettes included) under Service.qml's 8 KB limit
+PALETTE_SPACES = {"thermal": "oklch", "ice-fire": "oklch", "traffic": "oklch", "violet": "rgb", "omarchy": "oklch"}
+DEFAULT_THEME_STOPS = [(0.0, (51, 204, 255)), (0.6, (196, 163, 90)), (1.0, (255, 68, 68))]
+BUILTIN_NAMES = ("hue", "omarchy", *PALETTES.keys())
+
+DEFAULT_CONFIG = {
+    "caseSource": "fans",
+    "gpuSource": "gpu-curve",
+    "palette": "hue",
+    "gpuPalette": "",
+    "effect": "solid",
+    "brightness": 100,
+    "lightsOff": False,
+    "nightDim": False,
+    "nightBrightness": 25,
+    "mediaDim": False,
+    "palettes": {},
+}
+MAX_PALETTES = 12     # keeps the status line under Service.qml's 8 KB limit
 PREVIEW_TTL = 3.0     # Service.qml refreshes a preview every second; a stale one is dropped
+SWEEP_DURATION = 4.0  # seconds for a 0 -> 1 -> 0 composer sweep test
 
 
 def read(path):
@@ -76,16 +100,24 @@ def read_int(path):
         return None
 
 
-def hwmon(name):
+def hwmons():
+    """Map of hwmon name -> sysfs directory in a single scan."""
+    found = {}
     for d in sorted(glob.glob(f"{SYS}/class/hwmon/hwmon*")):
-        if read(f"{d}/name") == name:
-            return d
-    return None
+        name = read(f"{d}/name")
+        if name and name not in found:
+            found[name] = d
+    return found
+
+
+def hwmon(name):
+    return hwmons().get(name)
 
 
 def sensors():
-    """Temps (°C), intake pwm (0-255) and the six fan headers, looked up by hwmon name every call."""
-    k, a, n = hwmon("k10temp"), hwmon("amdgpu"), hwmon("nct6687")
+    """Temps (°C), intake pwm (0-255) and the six fan headers, looked up by hwmon name in one scan."""
+    h = hwmons()
+    k, a, n = h.get("k10temp"), h.get("amdgpu"), h.get("nct6687")
     cpu = read_int(f"{k}/temp1_input") if k else None   # Tctl
     gpu = read_int(f"{a}/temp2_input") if a else None   # junction
     stat = (read(f"{PROC}/stat") or "").split("\n")[0].split()[1:]
@@ -123,10 +155,7 @@ def source_level(source, s, floor, gpu_curve):
 
 
 def load_curves(path=COOLERCONTROL_CONFIG):
-    """(floor, GPU curve) from CoolerControl's config, or None.
-
-    The floor is the lowest duty (%) of the case-fan curves; the GPU curve is p_case_gpu's.
-    """
+    """(floor, GPU curve) from CoolerControl's config, or None."""
     try:
         with open(path, "rb") as f:
             profiles = {p.get("uid"): p for p in tomllib.load(f).get("profiles", [])}
@@ -161,19 +190,107 @@ def colour(x):
     return tuple(round(c * 255) for c in colorsys.hsv_to_rgb((1 - s) * 2 / 3, 1, 1))
 
 
-def palette_colour(stops, x):
-    """Linear blend between the two stops around x."""
+# ---- colour spaces (sRGB, HSV, OKLCH) ----
+
+def _srgb_to_lin(c):
+    c /= 255.0
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def _lin_to_srgb(c):
+    c = max(0.0, min(1.0, c))
+    v = 12.92 * c if c <= 0.0031308 else 1.055 * (c ** (1.0 / 2.4)) - 0.055
+    return max(0, min(255, round(v * 255)))
+
+
+def _rgb_to_oklab(rgb):
+    r, g, b = (_srgb_to_lin(c) for c in rgb)
+    l = math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
+    m = math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
+    s = math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
+    return (0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+            1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+            0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s)
+
+
+def _oklab_to_rgb(lab):
+    L, a, b = lab
+    l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3
+    m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3
+    s = (L - 0.0894841775 * a - 1.2914855480 * b) ** 3
+    r = +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s
+    g = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s
+    bl = -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s
+    return (_lin_to_srgb(r), _lin_to_srgb(g), _lin_to_srgb(bl))
+
+
+def _lerp_angle(h0, h1, f, period):
+    d = (h1 - h0 + period / 2) % period - period / 2
+    return (h0 + d * f) % period
+
+
+def blend_colour(c0, c1, f, space="rgb"):
+    if f <= 0:
+        return tuple(c0)
+    if f >= 1:
+        return tuple(c1)
+    if space == "hsv":
+        h0, s0, v0 = colorsys.rgb_to_hsv(*(c / 255.0 for c in c0))
+        h1, s1, v1 = colorsys.rgb_to_hsv(*(c / 255.0 for c in c1))
+        if s0 < 1e-4:
+            h0 = h1
+        elif s1 < 1e-4:
+            h1 = h0
+        h = _lerp_angle(h0, h1, f, 1.0)
+        return tuple(round(c * 255) for c in colorsys.hsv_to_rgb(h, s0 + (s1 - s0) * f, v0 + (v1 - v0) * f))
+    if space == "oklch":
+        L0, a0, b0 = _rgb_to_oklab(c0)
+        L1, a1, b1 = _rgb_to_oklab(c1)
+        C0, C1 = math.hypot(a0, b0), math.hypot(a1, b1)
+        h0, h1 = math.atan2(b0, a0), math.atan2(b1, a1)
+        if C0 < 1e-4:
+            h0 = h1
+        elif C1 < 1e-4:
+            h1 = h0
+        L = L0 + (L1 - L0) * f
+        C = C0 + (C1 - C0) * f
+        h = _lerp_angle(h0, h1, f, 2 * math.pi)
+        return _oklab_to_rgb((L, C * math.cos(h), C * math.sin(h)))
+    return tuple(round(a + (b - a) * f) for a, b in zip(c0, c1))
+
+
+def palette_colour(stops, x, space="rgb"):
+    """Blend between the two stops around x in the requested colour space."""
     x = max(0.0, min(1.0, x))
     for (p0, c0), (p1, c1) in zip(stops, stops[1:]):
         if x <= p1:
             f = 0 if p1 == p0 else (x - p0) / (p1 - p0)
-            return tuple(round(a + (b - a) * f) for a, b in zip(c0, c1))
+            return blend_colour(c0, c1, f, space)
     return stops[-1][1]
 
 
-def paint(x, cfg):
-    stops = cfg["palettes"].get(cfg["palette"]) or PALETTES.get(cfg["palette"])
-    return colour(x) if stops is None else palette_colour(stops, x)
+def paint(x, cfg, palette_name=None, theme_stops=None):
+    name = cfg["palette"] if palette_name is None else palette_name
+    if name == "hue":
+        return colour(x)
+    if name == "omarchy":
+        return palette_colour(theme_stops or DEFAULT_THEME_STOPS, x, "oklch")
+    custom = cfg["palettes"].get(name)
+    if custom is not None:
+        return palette_colour(custom["stops"], x, custom["space"])
+    stops = PALETTES.get(name)
+    return colour(x) if stops is None else palette_colour(stops, x, PALETTE_SPACES.get(name, "rgb"))
+
+
+def _parse_stops(st):
+    if not (isinstance(st, list) and 2 <= len(st) <= 8):
+        return None
+    if not all(isinstance(s, list) and len(s) == 2 and type(s[0]) in (int, float)
+               and isinstance(s[1], str) and re.fullmatch(r"#[0-9a-fA-F]{6}", s[1]) for s in st):
+        return None
+    if st[0][0] != 0 or st[-1][0] != 1 or [s[0] for s in st] != sorted(s[0] for s in st):
+        return None
+    return [(float(p), parse_hex(h)) for p, h in st]
 
 
 def parse_config(msg):
@@ -183,13 +300,15 @@ def parse_config(msg):
     if not isinstance(pals, dict):
         errors.append("palettes must be a map")
         pals = {}
-    for name, st in list(pals.items())[:MAX_PALETTES]:
-        ok = (isinstance(name, str) and re.fullmatch(r"[a-z0-9-]{1,24}", name) and name != "hue"
-              and name not in PALETTES and isinstance(st, list) and 2 <= len(st) <= 8
-              and all(isinstance(s, list) and len(s) == 2 and type(s[0]) in (int, float)
-                      and isinstance(s[1], str) and re.fullmatch(r"#[0-9a-fA-F]{6}", s[1]) for s in st))
-        if ok and st[0][0] == 0 and st[-1][0] == 1 and [s[0] for s in st] == sorted(s[0] for s in st):
-            cfg["palettes"][name] = [(float(p), parse_hex(h)) for p, h in st]
+    elif len(pals) > MAX_PALETTES:
+        errors.append(f"at most {MAX_PALETTES} custom palettes allowed")
+    for name, raw in list(pals.items())[:MAX_PALETTES]:
+        valid_name = isinstance(name, str) and re.fullmatch(r"[a-z0-9-]{1,24}", name) and name not in BUILTIN_NAMES
+        space, st = ("rgb", raw) if isinstance(raw, list) else (
+            (raw.get("space", "oklch"), raw.get("stops")) if isinstance(raw, dict) else (None, None))
+        parsed = _parse_stops(st) if valid_name and space in SPACES else None
+        if parsed is not None:
+            cfg["palettes"][name] = {"space": space, "stops": parsed}
         else:
             errors.append(f"palette {str(name)[:24]!r} ignored")
     for key in ("caseSource", "gpuSource"):
@@ -197,15 +316,35 @@ def parse_config(msg):
             cfg[key] = msg[key]
         elif key in msg:
             errors.append(f"{key} must be one of " + ", ".join(SOURCES))
-    if "palette" in msg and (msg["palette"] == "hue" or msg["palette"] in PALETTES or msg["palette"] in cfg["palettes"]):
+    known = set(BUILTIN_NAMES) | set(cfg["palettes"])
+    if "palette" in msg and msg["palette"] in known:
         cfg["palette"] = msg["palette"]
     elif "palette" in msg:
         errors.append("unknown palette")
-    b = msg.get("brightness", 100)
-    if type(b) in (int, float) and 0 <= b <= 100:
-        cfg["brightness"] = b
-    else:
-        errors.append("brightness must be 0-100")
+    if "gpuPalette" in msg:
+        gp = msg["gpuPalette"]
+        if gp == "" or gp in known:
+            cfg["gpuPalette"] = gp
+        else:
+            errors.append("unknown gpuPalette")
+    if "effect" in msg:
+        if msg["effect"] in EFFECTS:
+            cfg["effect"] = msg["effect"]
+        else:
+            errors.append("effect must be one of " + ", ".join(EFFECTS))
+    for key in ("brightness", "nightBrightness"):
+        if key in msg:
+            b = msg[key]
+            if type(b) in (int, float) and 0 <= b <= 100:
+                cfg[key] = b
+            else:
+                errors.append(f"{key} must be 0-100")
+    for key in ("lightsOff", "nightDim", "mediaDim"):
+        if key in msg:
+            if isinstance(msg[key], bool):
+                cfg[key] = msg[key]
+            else:
+                errors.append(f"{key} must be a boolean")
     return cfg, errors
 
 
@@ -213,41 +352,178 @@ def parse_hex(h):
     return tuple(int(h[i:i + 2], 16) for i in (1, 3, 5))
 
 
-def palettes_for_status(cfg):
-    """Every palette as [[position, "#rrggbb"], ...], for the popup to draw; hue as 7 samples."""
-    out = {"hue": [[round(i / 6, 3), hexcolour(colour(i / 6))] for i in range(7)]}
-    for name, st in [*PALETTES.items(), *cfg["palettes"].items()]:
-        out[name] = [[p, hexcolour(c)] for p, c in st]
+def palettes_for_status(cfg, theme_stops=None):
+    """Every palette as {"space": ..., "stops": [[position, "#rrggbb"], ...]} for the popup."""
+    out = {
+        "hue": {"space": "hsv", "stops": [[round(i / 6, 3), hexcolour(colour(i / 6))] for i in range(7)]},
+        "omarchy": {"space": "oklch", "stops": [[p, hexcolour(c)] for p, c in (theme_stops or DEFAULT_THEME_STOPS)]},
+    }
+    for name, st in PALETTES.items():
+        out[name] = {"space": PALETTE_SPACES.get(name, "rgb"), "stops": [[p, hexcolour(c)] for p, c in st]}
+    for name, entry in cfg["palettes"].items():
+        out[name] = {"space": entry["space"], "stops": [[p, hexcolour(c)] for p, c in entry["stops"]]}
     return out
 
 
+def gamma_scale(rgb, brightness):
+    """Perceptual gamma-corrected brightness scaling (γ=2.2) preserving dim non-zero channels."""
+    if brightness <= 0:
+        return (0, 0, 0)
+    if brightness >= 100:
+        return tuple(rgb)
+    scale = (brightness / 100.0) ** GAMMA
+    return tuple(0 if c == 0 else max(1, round(c * scale)) for c in rgb)
+
+
 def outputs(case_rgb, gpu_rgb, brightness, dark, preview):
-    """(board colour, GPU LED colour) for this tick. preview is ("case"|"gpu", rgb) or None."""
-    if dark:
+    """(board colour, GPU LED colour) for this tick. preview is ("case"|"gpu"|"both", rgb) or None."""
+    if dark or brightness <= 0:
         return (0, 0, 0), (0, 0, 0)
     leds = {"case": case_rgb, "gpu": gpu_rgb}
     if preview:
-        leds[preview[0]] = preview[1]
-    return tuple(tuple(round(c * brightness / 100) for c in leds[k]) for k in ("case", "gpu"))
+        if preview[0] == "both":
+            leds["case"] = leds["gpu"] = preview[1]
+        else:
+            leds[preview[0]] = preview[1]
+    return gamma_scale(leds["case"], brightness), tuple(leds["gpu"])
 
 
-def screens_off(runtime=None):
-    """True when Hyprland reports every monitor DPMS-off; False when it can't be asked, so the LEDs stay on."""
+def render_case_slots(effect, case_rgb, gpu_rgb, x, t, brightness, dark, preview=None):
+    """Build 240 per-LED RGB tuples for Mystic Light report 0x53."""
+    if dark or brightness <= 0:
+        return [(0, 0, 0)] * 240
+    if preview and preview[0] in ("case", "both"):
+        return [gamma_scale(preview[1], brightness)] * 240
+    if effect == "breathe":
+        phase = 0.5 + 0.5 * math.sin(t * (1.5 + 4.0 * x))
+        return [gamma_scale(case_rgb, brightness * (0.35 + 0.65 * phase))] * 240
+    if effect == "wave":
+        head = t * (4.0 + 12.0 * x)
+        ring = []
+        for i in range(16):
+            wave = 0.5 + 0.5 * math.cos(2 * math.pi * (i - head) / 16.0)
+            ring.append(gamma_scale(case_rgb, brightness * (0.25 + 0.75 * wave)))
+        return ring * 15
+    if effect == "dual":
+        c_case = gamma_scale(case_rgb, brightness)
+        c_gpu = gamma_scale(gpu_rgb, brightness)
+        return [c_case] * 8 + [c_gpu] * 232
+    return [gamma_scale(case_rgb, brightness)] * 240
+
+
+def _hypr_query(cmd, runtime=None):
     runtime = runtime or os.environ.get("XDG_RUNTIME_DIR", "/tmp")
-    for path in glob.glob(os.path.join(runtime, "hypr", "*", ".socket.sock")):  # stale instances fail to connect
+    sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
+    candidates = [os.path.join(runtime, "hypr", sig, ".socket.sock")] if sig else []
+    candidates += [p for p in glob.glob(os.path.join(runtime, "hypr", "*", ".socket.sock")) if p not in candidates]
+    for path in candidates:
         try:
             with socket.socket(socket.AF_UNIX) as s:
                 s.settimeout(0.5)
                 s.connect(path)
-                s.sendall(b"j/monitors")
+                s.sendall(cmd)
                 data = b""
                 while chunk := s.recv(65536):
                     data += chunk
-            monitors = json.loads(data)
+            return json.loads(data)
         except (OSError, ValueError):
             continue
-        return bool(monitors) and not any(m.get("dpmsStatus", True) for m in monitors)
+    return None
+
+
+def screens_off(runtime=None):
+    """True when Hyprland reports every monitor DPMS-off; False when it can't be asked, so the LEDs stay on."""
+    monitors = _hypr_query(b"j/monitors", runtime)
+    if not isinstance(monitors, list):
+        return False
+    return bool(monitors) and not any(m.get("dpmsStatus", True) for m in monitors)
+
+
+def media_fullscreen(runtime=None):
+    """True when the active Hyprland window is a fullscreen media player or browser."""
+    win = _hypr_query(b"j/activewindow", runtime)
+    if not isinstance(win, dict):
+        return False
+    fs = win.get("fullscreen", 0)
+    cls = str(win.get("class", "")).lower()
+    return bool(fs) and any(m in cls for m in MEDIA_CLASSES)
+
+
+def night_light_active():
+    """True when hyprsunset is running (checked via /proc without spawning a subprocess)."""
+    for path in glob.glob(f"{PROC}/[0-9]*/comm"):
+        if read(path) == "hyprsunset":
+            return True
     return False
+
+
+class HyprDpms:
+    """Listens to Hyprland's event socket (.socket2.sock) for DPMS and fullscreen media changes."""
+    RETRY = 5.0
+    DPMS_EVENTS = (b"dpms>>", b"monitoradded>>", b"monitorremoved>>")
+    MEDIA_EVENTS = (b"fullscreen>>", b"activewindow>>")
+
+    def __init__(self, runtime=None):
+        self.runtime = runtime
+        self.sock, self.buf, self.dark, self.media_fs, self.retry_at = None, b"", False, False, 0.0
+
+    def fileno(self):
+        return self.sock.fileno() if self.sock is not None else None
+
+    def close(self):
+        if self.sock is not None:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+        self.sock, self.buf = None, b""
+
+    def ensure_connected(self, now=None):
+        if self.sock is not None:
+            return True
+        now = time.monotonic() if now is None else now
+        if now < self.retry_at:
+            return False
+        self.retry_at = now + self.RETRY
+        runtime = self.runtime or os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+        sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
+        candidates = [os.path.join(runtime, "hypr", sig, ".socket2.sock")] if sig else []
+        candidates += [p for p in glob.glob(os.path.join(runtime, "hypr", "*", ".socket2.sock")) if p not in candidates]
+        for path in candidates:
+            s = socket.socket(socket.AF_UNIX)
+            try:
+                s.settimeout(0.5)
+                s.connect(path)
+                s.setblocking(False)
+                self.sock, self.buf = s, b""
+                self.dark = screens_off(self.runtime)
+                self.media_fs = media_fullscreen(self.runtime)
+                return True
+            except OSError:
+                s.close()
+        self.dark = screens_off(self.runtime)
+        return False
+
+    def on_readable(self):
+        if self.sock is None:
+            return
+        try:
+            chunk = self.sock.recv(4096)
+        except BlockingIOError:
+            return
+        except OSError:
+            self.close()
+            return
+        if not chunk:
+            self.close()
+            return
+        *lines, self.buf = (self.buf + chunk).split(b"\n")
+        if len(self.buf) > 4096:
+            self.buf = b""
+        if any(line.startswith(self.DPMS_EVENTS) for line in lines):
+            self.dark = screens_off(self.runtime)
+        if any(line.startswith(self.MEDIA_EVENTS) for line in lines):
+            self.media_fs = media_fullscreen(self.runtime)
 
 
 def i2c_bus(name, card):
@@ -278,6 +554,14 @@ def enable_packet():
     return bytes(p)
 
 
+def frame_slots(slots):
+    """Report 0x53 from 240 per-LED (r, g, b) tuples."""
+    buf = bytearray((0x53, 0x25, 0x06, 0x00, 0x00))
+    for rgb in slots:
+        buf.extend(rgb)
+    return bytes(buf)
+
+
 def frame(rgb):
     """Report 0x53: the same colour in all 240 per-LED slots."""
     return bytes((0x53, 0x25, 0x06, 0x00, 0x00)) + bytes(rgb) * 240
@@ -299,9 +583,13 @@ class MysticLight:
     RETRY = 2.0
     SETTLE = 0.1   # the board drops a frame sent right after the enable report (50 ms is enough)
     REFRESH = 1.0  # resend an unchanged frame this often, so a dropped one can't leave the LEDs dark
+    # A 1-step (1/255) change is invisible: a slow drift sent 277 such frames in 67 s, 32 of them A-B-A bounces.
+    # Smaller changes wait for the next REFRESH, which sends the exact frame.
+    MIN_STEP = 2
 
     def __init__(self):
-        self.fd, self.last, self.sent_at, self.retry_at, self.state = None, None, 0.0, 0.0, "missing"
+        self.fd, self.last, self.sent_at, self.retry_at, self.state, self.reset_error = (
+            None, None, 0.0, 0.0, "missing", "")
 
     def find(self):
         for d in sorted(glob.glob(f"{SYS}/class/hidraw/hidraw*")):
@@ -339,35 +627,46 @@ class MysticLight:
     def _send(self, data):
         fcntl.ioctl(self.fd, HIDIOCSFEATURE(len(data)), bytearray(data))
 
-    def show(self, rgb):
+    def show_slots(self, slots):
         if self.fd is None:
             if time.monotonic() < self.retry_at:
                 return
             self.open()
             if self.fd is None:
                 return
-        if rgb == self.last and time.monotonic() - self.sent_at < self.REFRESH:
+        pkt = frame_slots(slots)
+        if (self.last is not None and time.monotonic() - self.sent_at < self.REFRESH
+                and not any(abs(a - b) >= self.MIN_STEP for a, b in zip(pkt, self.last))):
             return
         try:
-            self._send(frame(rgb))
-            self.last, self.sent_at = rgb, time.monotonic()
+            self._send(pkt)
+            self.last, self.sent_at = pkt, time.monotonic()
         except OSError:
             self.close()
             self.state = "error"
 
+    def show(self, rgb):
+        self.show_slots([rgb] * 240)
+
     def reset(self):
-        """USB-reset the controller (un-wedges it; the user has an ACL on the node), then re-open."""
+        """USB-reset the controller (un-wedges it; the user has an ACL on the node), then re-open.
+
+        True when the reset went through."""
+        self.reset_error = ""
         d = self.find()
         path = usb_device(d) if d else None
         self.close()
+        done = False
         if path:
             try:
                 fd = os.open(path, os.O_WRONLY)
                 try:
                     fcntl.ioctl(fd, USBDEVFS_RESET, 0)
+                    done = True
                 finally:
                     os.close(fd)
             except OSError as e:
+                self.reset_error = str(e)
                 print(f"usb reset failed: {e}", file=sys.stderr, flush=True)
             time.sleep(1.0)  # let the old hidraw node go away before looking again
             for _ in range(20):
@@ -376,6 +675,25 @@ class MysticLight:
                 time.sleep(0.25)
         self.retry_at = 0.0
         self.open()
+        return done
+
+    def boot_reset(self, marker):
+        """USB-reset the board once per boot, else just open it.
+
+        A cold boot needs the reset to take the per-LED mode; a shell restart does not, and each reset is a
+        kernel `reset ... USB device` line that USB health monitors count. `marker` holds the boot_id of the
+        last reset; a failed reset writes none, so the next start retries and its error stays visible."""
+        boot = read(f"{PROC}/sys/kernel/random/boot_id")
+        if (boot and read(marker) == boot) or os.path.exists(COLD_BOOT_TEST):
+            self.retry_at = 0.0
+            self.open()
+            return
+        if self.reset() and boot:
+            try:
+                with open(marker, "w") as f:
+                    f.write(boot + "\n")
+            except OSError as e:
+                print(f"reset marker not written: {e}", file=sys.stderr, flush=True)
 
 
 class _SMBusArgs(ctypes.Structure):  # struct i2c_smbus_ioctl_data
@@ -384,17 +702,18 @@ class _SMBusArgs(ctypes.Structure):  # struct i2c_smbus_ioctl_data
 
 
 class NitroGlow:
-    """Sapphire Nitro Glow V3 GPU LED (i2c 0x28): mode register, then R/G/B registers."""
+    """Sapphire Nitro Glow V3 GPU LED (i2c 0x28): mode register, hardware brightness, and R/G/B."""
     ADDR = 0x28
     REG_MODE = 0x10
     REG_RGB = (0x1A, 0x1B, 0x1C)
+    REG_BRIGHTNESS = 0x3E
     MODE_CUSTOM = 0x06
     # A full power loss resets these: strip length to 6 LEDs (a third of the bar), brightness to 0.
     SETTINGS = {0x27: 36, 0x3E: 100}
     RETRY = 2.0
 
     def __init__(self):
-        self.fd, self.last, self.retry_at, self.state = None, None, 0.0, "missing"
+        self.fd, self.last, self.last_brightness, self.retry_at, self.state = None, None, 100, 0.0, "missing"
 
     def find(self):
         return i2c_bus(NITRO_BUS, NITRO_CARD)
@@ -411,6 +730,7 @@ class NitroGlow:
             fcntl.ioctl(self.fd, I2C_SLAVE, self.ADDR)
             self.restore()
             self._write(self.REG_MODE, self.MODE_CUSTOM)
+            self.last_brightness = 100
             self.state = "ok"
         except PermissionError:
             self.close()
@@ -425,7 +745,7 @@ class NitroGlow:
                 os.close(self.fd)
             except OSError:
                 pass
-        self.fd, self.last = None, None
+        self.fd, self.last, self.last_brightness = None, None, 100
 
     def _write(self, reg, value):
         os.write(self.fd, bytes((reg, value)))
@@ -444,18 +764,22 @@ class NitroGlow:
             self._write(reg, self.SETTINGS[reg])
         return wrote
 
-    def show(self, rgb):
+    def show(self, rgb, brightness=100):
         if self.fd is None:
             if time.monotonic() < self.retry_at:
                 return
             self.open()
             if self.fd is None:
                 return
-        if rgb == self.last:
+        hw_b = max(6, min(100, round(brightness))) if brightness > 0 and rgb != (0, 0, 0) else self.last_brightness
+        if rgb == self.last and hw_b == self.last_brightness:
             return
         try:
-            for reg, value in zip(self.REG_RGB, rgb):
-                if self.last is None or self.last[reg - self.REG_RGB[0]] != value:
+            if hw_b != self.last_brightness:
+                self._write(self.REG_BRIGHTNESS, hw_b)
+                self.last_brightness = hw_b
+            for i, (reg, value) in enumerate(zip(self.REG_RGB, rgb)):
+                if self.last is None or self.last[i] != value:
                     self._write(reg, value)
             self.last = rgb
         except OSError:
@@ -470,58 +794,105 @@ def service_active(name):
         return False
 
 
+def refresh_curves(config_mtime, floor, gpu_curve, curves_ok, path=COOLERCONTROL_CONFIG):
+    """Reload CoolerControl curves only when config.toml's mtime changes."""
+    try:
+        mtime = os.stat(path).st_mtime
+    except OSError:
+        mtime = None
+    if mtime != config_mtime:
+        loaded = load_curves(path)
+        if loaded:
+            return mtime, loaded[0], loaded[1], True
+        return mtime, DEFAULT_FLOOR, DEFAULT_GPU_CURVE, False
+    return config_mtime, floor, gpu_curve, curves_ok
+
+
 def main():
-    board, gpu_led = MysticLight(), NitroGlow()
-    board.reset()  # the board does not always take the per-LED mode on a cold boot
-    floor, gpu_curve, curves_ok = DEFAULT_FLOOR, DEFAULT_GPU_CURVE, False
-    config_mtime = None
+    board, gpu_led, dpms = MysticLight(), NitroGlow(), HyprDpms()
+    board.boot_reset(os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "thermal-rgb-board-reset"))
+    config_mtime, floor, gpu_curve, curves_ok = refresh_curves(object(), DEFAULT_FLOOR, DEFAULT_GPU_CURVE, False)
     cfg, config_errors = parse_config({})
+    theme_stops = list(DEFAULT_THEME_STOPS)
+    palettes_status = palettes_for_status(cfg, theme_stops)
+    history = collections.deque(maxlen=60)
     s, target, x, gpu_target, gx = None, 0.0, None, 0.0, None
-    prev_stat, dark, preview, preview_until = None, False, None, 0.0
-    cc_ok, health_at, status_at, sense_at = False, 0.0, 0.0, 0.0
+    prev_stat, preview, preview_until, sweep = None, None, 0.0, None
+    cc_ok, night_on, health_at, night_at, status_at, sense_at = False, False, 0.0, 0.0, 0.0, 0.0
     last, boot_last = time.monotonic(), time.clock_gettime(time.CLOCK_BOOTTIME)
     buf = b""
     while True:
         now, boot = time.monotonic(), time.clock_gettime(time.CLOCK_BOOTTIME)
         if (boot - boot_last) - (now - last) > 2:  # the machine slept: the LEDs may have lost their mode
-            for dev in (board, gpu_led):
+            for dev in (board, gpu_led, dpms):
                 dev.close()
                 dev.retry_at = 0.0
         dt, last, boot_last = now - last, now, boot
 
         if now >= health_at:
             cc_ok, health_at = service_active("coolercontrold"), now + 30
+        if now >= night_at:
+            night_on, night_at = (night_light_active() if cfg["nightDim"] else False), now + 5
+        if now >= status_at:
+            config_mtime, floor, gpu_curve, curves_ok = refresh_curves(config_mtime, floor, gpu_curve, curves_ok)
         if now >= sense_at:
             s, sense_at = sensors(), now + SENSE
             s["cpu_load"], prev_stat = cpu_load(prev_stat, s["cpu_stat"]), s["cpu_stat"]
             target = v if (v := source_level(cfg["caseSource"], s, floor, gpu_curve)) is not None else target
             gpu_target = v if (v := source_level(cfg["gpuSource"], s, floor, gpu_curve)) is not None else gpu_target
-            dark = screens_off()
+            dpms.ensure_connected(now)
+
+        ambient_dim = ""
+        eff_brightness = cfg["brightness"]
+        if cfg["mediaDim"] and dpms.media_fs:
+            ambient_dim = "media"
+            eff_brightness = 0
+        elif cfg["nightDim"] and night_on:
+            ambient_dim = "night"
+            eff_brightness = min(eff_brightness, cfg["nightBrightness"])
+
+        dark = dpms.dark or cfg["lightsOff"] or eff_brightness <= 0
         ease = 1 - math.exp(-dt / TAU)
         x = target if x is None else x + (target - x) * ease
         gx = gpu_target if gx is None else gx + (gpu_target - gx) * ease
-        rgb, gpu_rgb = paint(x, cfg), paint(gx, cfg)
-        if preview and now > preview_until:
+        case_pal = cfg["palette"]
+        gpu_pal = cfg["gpuPalette"] or case_pal
+        rgb = paint(x, cfg, case_pal, theme_stops)
+        gpu_rgb = paint(gx, cfg, gpu_pal, theme_stops)
+
+        active_preview = preview
+        if sweep is not None:
+            elapsed = now - sweep["start"]
+            if elapsed >= SWEEP_DURATION:
+                sweep = None
+            else:
+                phase = elapsed / (SWEEP_DURATION / 2.0)
+                pos = phase if phase <= 1.0 else 2.0 - phase
+                active_preview = (sweep["led"], palette_colour(sweep["stops"], pos, sweep["space"]))
+        elif preview and now > preview_until:
             preview = None
-        board_rgb, glow_rgb = outputs(rgb, gpu_rgb, cfg["brightness"], dark, preview)
-        board.show(board_rgb)
-        gpu_led.show(glow_rgb)
+            active_preview = None
+
+        _, glow_rgb = outputs(rgb, gpu_rgb, eff_brightness, dark, active_preview)
+        slots = render_case_slots(cfg["effect"], rgb, gpu_rgb, x, now, eff_brightness, dark, active_preview)
+        board.show_slots(slots)
+        gpu_led.show(glow_rgb, eff_brightness)
 
         if now >= status_at:
             status_at = now + 1
-            try:
-                mtime = os.stat(COOLERCONTROL_CONFIG).st_mtime
-            except OSError:
-                mtime = None
-            if mtime != config_mtime:
-                config_mtime, loaded = mtime, load_curves()
-                floor, gpu_curve, curves_ok = (loaded[0], loaded[1], True) if loaded else (
-                    DEFAULT_FLOOR, DEFAULT_GPU_CURVE, False)
+            history.append([round(s["cpu"], 1) if s["cpu"] is not None else None,
+                            round(s["gpu"], 1) if s["gpu"] is not None else None])
             temps = [t for t in (s["cpu"], s["gpu"]) if t is not None]
             status = {"cpu": s["cpu"], "gpu": s["gpu"], "hot": max(temps) if temps else None,
                       "fans": s["fans"], "case": hexcolour(rgb), "gpu_led": hexcolour(gpu_rgb),
-                      "x": round(x, 3), "dark": dark, "palette": cfg["palette"],
-                      "palettes": palettes_for_status(cfg), "config_errors": config_errors,
+                      "x": round(x, 3), "gpu_x": round(gx, 3),
+                      "dark": dark, "screens_off": dpms.dark, "lights_off": cfg["lightsOff"],
+                      "brightness": cfg["brightness"], "ambient_dim": ambient_dim,
+                      "case_source": cfg["caseSource"], "gpu_source": cfg["gpuSource"],
+                      "palette": case_pal, "gpu_palette": cfg["gpuPalette"],
+                      "effect": cfg["effect"], "palettes": palettes_status,
+                      "history": list(history),
+                      "config_errors": config_errors, "reset_error": board.reset_error,
                       "health": {"fans": "ok" if s["fans"] else "missing",
                                  "coolercontrol": "ok" if cc_ok else "down",
                                  "board": board.state,
@@ -532,13 +903,22 @@ def main():
             except BrokenPipeError:
                 return
 
-        moving = rgb != paint(target, cfg) or gpu_rgb != paint(gpu_target, cfg)
+        animating = not dark and (cfg["effect"] in ("breathe", "wave") or sweep is not None)
+        moving = animating or (not dark and (
+            rgb != paint(target, cfg, case_pal, theme_stops)
+            or gpu_rgb != paint(gpu_target, cfg, gpu_pal, theme_stops)))
         timeout = 1 / FPS if moving else max(0.0, min(sense_at, status_at) - time.monotonic())
-        if select.select([0], [], [], timeout)[0]:
+        watch = [0] + ([fd] if (fd := dpms.fileno()) is not None else [])
+        ready = select.select(watch, [], [], timeout)[0]
+        if dpms.fileno() in ready:
+            dpms.on_readable()
+        if 0 in ready:
             chunk = os.read(0, 4096)
             if not chunk:
                 return
             *lines, buf = (buf + chunk).split(b"\n")
+            if len(buf) > 16384:
+                buf = b""
             for line in lines:
                 try:
                     msg = json.loads(line)
@@ -547,15 +927,34 @@ def main():
                     continue
                 if cmd == "reset":
                     board.reset()
+                    status_at = 0.0
                 elif cmd == "config":
                     cfg, config_errors = parse_config(msg)
+                    palettes_status = palettes_for_status(cfg, theme_stops)
+                    sense_at = 0.0
+                    night_at = 0.0
                     status_at = 0.0
+                elif cmd == "theme":
+                    cols = msg.get("colors")
+                    if (isinstance(cols, list) and len(cols) == 3
+                            and all(isinstance(c, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", c) for c in cols)):
+                        theme_stops = [(0.0, parse_hex(cols[0])), (0.6, parse_hex(cols[1])), (1.0, parse_hex(cols[2]))]
+                        palettes_status = palettes_for_status(cfg, theme_stops)
+                        status_at = 0.0
                 elif cmd == "preview":
+                    sweep = None
                     colour_ = msg.get("color")
-                    ok = msg.get("led") in ("case", "gpu") and isinstance(colour_, str) and re.fullmatch(
+                    ok = msg.get("led") in ("case", "gpu", "both") and isinstance(colour_, str) and re.fullmatch(
                         r"#[0-9a-fA-F]{6}", colour_)
                     preview = (msg["led"], parse_hex(colour_)) if ok else None
                     preview_until = time.monotonic() + PREVIEW_TTL
+                elif cmd == "sweep":
+                    parsed = _parse_stops(msg.get("stops"))
+                    sp = msg.get("space", "oklch")
+                    led = msg.get("led", "both")
+                    if parsed is not None and sp in SPACES and led in ("case", "gpu", "both"):
+                        preview = None
+                        sweep = {"led": led, "stops": parsed, "space": sp, "start": time.monotonic()}
 
 
 if __name__ == "__main__":
