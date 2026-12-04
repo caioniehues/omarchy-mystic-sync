@@ -28,7 +28,7 @@ I²C) from one stdlib-only Python script; no OpenRGB server.
 - Goes dark when Hyprland turns every screen off (via `.socket2.sock`), and with
   Lights off; both win over a pause and over the screensaver's hand-off.
 - A fan that reads 0 rpm for 3 s while CoolerControl drives it (CPU fan, pump, or
-  the six-fan splitter, which reports one rpm for all six) turns the bar icon into
+  the intake header, whose three fans report one rpm) turns the bar icon into
   a warning and is badged "NOT SPINNING" in the panel's fan list.
 - A wide fan view (`Fans` in the panel header, or `e`): one card per fan with its duty,
   rpm over the last minute, the CoolerControl profile driving it and the duty that
@@ -105,6 +105,7 @@ supported: the GPU LED is only written on that card's PCI subsystem
 /sys hwmon (k10temp, amdgpu, nct6687) ─┐                      ┌─ 0x53 frames (240 slots), 0x52 rest → /dev/hidraw* → Mystic Light → fans
 /proc/stat, gpu_busy_percent ──────────┼─ engine.py (4 Hz) ───┤
 /etc/coolercontrol/config.toml ────────┤   ≤ 30 fps easing    └─ regs 0x1A-0x1C, 0x3E → /dev/i2c-N → Nitro Glow → GPU LED
+/etc/coolercontrol/calibrations.json ──┤
 Hyprland .socket2.sock, /proc ────────┘
           stdout: one JSON status line per second   ▲ stdin: config, theme, preview, sweep, reset, alert_test, cc_* (CoolerControl)
                         ▼                            │

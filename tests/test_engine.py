@@ -221,13 +221,13 @@ class Discovery(unittest.TestCase):
             put(self.root, f"class/hwmon/hwmon4/fan{i}_input", f"{900 + i}\n")
         put(self.root, "class/hwmon/hwmon4/fan3_label", "System Fan #1\n")
         s = engine.sensors()
-        self.assertEqual((s["cpu"], s["gpu"], s["intake_pwm"]), (61.5, 55.0, 128))
+        self.assertEqual((s["cpu"], s["gpu"]), (61.5, 55.0))
         self.assertEqual(s["fans"][2], {"label": "System Fan #1", "rpm": 903, "duty": 50})
         self.assertEqual(s["fans"][0]["label"], "Fan 1")
 
     def test_missing_hwmon_reads_as_none(self):
         s = engine.sensors()
-        self.assertEqual((s["cpu"], s["gpu"], s["intake_pwm"], s["fans"]), (None, None, None, []))
+        self.assertEqual((s["cpu"], s["gpu"], s["fans"]), (None, None, []))
 
     def test_gpu_fan_is_read_beside_the_board_fans(self):
         self.assertIsNone(engine.sensors()["gpu_fan"])
@@ -283,7 +283,7 @@ class Discovery(unittest.TestCase):
 
 
 class Sources(unittest.TestCase):
-    S = {"intake_pwm": 255, "gpu": 70.0, "cpu": 65.0, "cpu_load": 25.0, "gpu_load": None}
+    S = {"fans": [{"duty": 100}] * 6, "gpu": 70.0, "cpu": 65.0, "cpu_load": 25.0, "gpu_load": None}
 
     def test_each_source_maps_to_a_level(self):
         chains = {"fan3": {"graphs": [{"source": "cpu", "points": [(0.0, 30), (90.0, 100)]},
@@ -300,7 +300,7 @@ class Sources(unittest.TestCase):
         silent = [(50.0, 20.0), (65.0, 40.0), (78.0, 70.0)]
         chains = {"fan3": {"graphs": [{"source": "cpu", "points": silent}, {"source": "gpu", "points": silent}],
                            "offset": None}}
-        s = dict(self.S, intake_pwm=round(70 * 255 / 100), gpu=78.0)
+        s = dict(self.S, fans=[{"duty": 70}] * 6, gpu=78.0)
         self.assertEqual([round(engine.source_level(src, s, engine.RANGES, chains), 2) for src in ("fans", "gpu-curve")],
                          [1.0, 1.0])
         self.assertEqual({src: engine.fan_span(src, chains) for src in ("fans", "gpu-curve", "cpu-fans")},
@@ -322,6 +322,56 @@ class Sources(unittest.TestCase):
         self.assertEqual(seen["gpu-temp"], [70, 70])
         self.assertEqual(seen["cpu-load"], [25, 25])
         self.assertNotIn("gpu-load", seen)              # never readable
+
+
+# System Fan #1's calibration from coolercontrold 5.1.1 on this machine (2026-12-04), the fields true_duty reads.
+FAN3_CALIBRATION = {"curve_kind": "Smooth", "min_sustain_duty": 4, "rpm_max": 1951, "down_curve": [
+    {"duty": d, "rpm": r} for d, r in ((0, 530), (2, 530), (4, 529), (6, 528), (8, 533), (10, 532), (15, 610), (20, 702),
+                                       (25, 803), (30, 906), (35, 983), (40, 1076), (45, 1165), (50, 1248), (55, 1321),
+                                       (60, 1410), (65, 1472), (70, 1542), (75, 1619), (80, 1687), (85, 1756), (90, 1809),
+                                       (95, 1920), (100, 1948))]}
+
+
+class Calibration(unittest.TestCase):
+    def test_chip_duty_reads_as_coolercontrols_true_duty(self):
+        # CoolerControl's /status showed 24, 29 and 31 % while the chip held 28, 32 and 34 %.
+        self.assertEqual([engine.true_duty(FAN3_CALIBRATION, d) for d in (28, 32, 34)], [24, 29, 31])
+        self.assertEqual([engine.true_duty(FAN3_CALIBRATION, d) for d in (0, 2, 4, 10, 100)], [0, 0, 1, 1, 100])
+        self.assertEqual(engine.true_duty(FAN3_CALIBRATION, 32.16), 29)   # a pwm reading, 82 * 100 / 255
+        self.assertEqual(engine.true_duty(None, 32.16), 32.16)
+        self.assertIsNone(engine.true_duty(FAN3_CALIBRATION, None))
+
+    def test_only_the_boards_smooth_calibrations_load(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        config, path = os.path.join(root, "config.toml"), os.path.join(root, "calibrations.json")
+        put(root, "config.toml", '[devices]\nboard = "nct6687"\ngpu = "amdgpu"\n')
+        stepped = dict(FAN3_CALIBRATION, curve_kind="Stepped")
+        with open(path, "w") as f:
+            json.dump({"calibrations": [{"device_uid": "board", "channel_name": "fan3", "calibration": FAN3_CALIBRATION},
+                                        {"device_uid": "board", "channel_name": "fan7", "calibration": stepped},
+                                        {"device_uid": "gpu", "channel_name": "fan1", "calibration": FAN3_CALIBRATION}]}, f)
+        self.assertEqual(engine.load_calibrations(config, path), {"fan3": FAN3_CALIBRATION})
+        self.assertEqual(engine.load_calibrations(config, os.path.join(root, "missing.json")), {})
+        renamed = {k: v for k, v in FAN3_CALIBRATION.items() if k != "min_sustain_duty"}
+        with open(path, "w") as f:   # a later CoolerControl renaming a field: raw duty, not a crash per tick
+            json.dump({"calibrations": [{"device_uid": "board", "channel_name": "fan3", "calibration": renamed}]}, f)
+        self.assertEqual(engine.load_calibrations(config, path), {})
+        put(root, "config.toml", '[devices]\ngpu = "amdgpu"\n')
+        self.assertEqual(engine.load_calibrations(config, path), {})   # no board, nothing to match
+
+    def test_sensors_and_the_fans_source_use_the_curves_scale(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        engine.SYS = root
+        self.addCleanup(setattr, engine, "SYS", "/sys")
+        put(root, "class/hwmon/hwmon4/name", "nct6687\n")
+        for i in range(1, 7):
+            put(root, f"class/hwmon/hwmon4/pwm{i}", "82\n")
+        s = engine.sensors({"fan3": FAN3_CALIBRATION})
+        self.assertEqual([f["duty"] for f in s["fans"]], [32, 32, 29, 32, 32, 32])
+        chains = {"fan3": {"graphs": [{"source": "cpu", "points": [(40.0, 19.0), (80.0, 39.0)]}], "offset": None}}
+        self.assertEqual(engine.source_level("fans", s, engine.RANGES, chains), 0.5)
 
 
 class Smoothing(unittest.TestCase):
@@ -572,7 +622,7 @@ class Roles(unittest.TestCase):
 
     def test_led_sources_follow_a_role_across_its_range(self):
         duties = [70, 70, 40, 55, 55, 55]   # over cpu 40-100 %, intake 40-100 %, exhaust 25-85 %
-        s = {"fans": [{"duty": d} for d in duties], "intake_pwm": 102, "gpu": None}
+        s = {"fans": [{"duty": d} for d in duties], "gpu": None}
         level = lambda src: engine.source_level(src, s, engine.RANGES, self.chains)
         self.assertEqual((level("cpu-fans"), level("fans")), (0.5, 0.0))
         s["fans"][0]["duty"] = None

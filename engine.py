@@ -35,6 +35,7 @@ DEV = "/dev"
 PROC = "/proc"
 COOLERCONTROL_CONFIG = "/etc/coolercontrol/config.toml"
 COOLERCONTROL_MODES = "/etc/coolercontrol/modes.json"
+COOLERCONTROL_CALIBRATIONS = "/etc/coolercontrol/calibrations.json"
 COOLERCONTROL_API = "http://127.0.0.1:11987"
 CC_TOKEN = os.path.expanduser("~/.config/caio.thermal-rgb/coolercontrol-token")  # outside the plugin folder
 CC_STATE = os.path.expanduser("~/.local/state/caio.thermal-rgb")
@@ -143,6 +144,13 @@ def read_int(path):
         return None
 
 
+def modified(path):
+    try:
+        return os.stat(path).st_mtime
+    except OSError:
+        return None
+
+
 def hwmons():
     """Map of hwmon name -> sysfs directory in a single scan."""
     found = {}
@@ -157,8 +165,9 @@ def hwmon(name):
     return hwmons().get(name)
 
 
-def sensors():
-    """Temps (°C), intake pwm (0-255) and the six fan headers, looked up by hwmon name in one scan."""
+def sensors(cal=None):
+    """Temps (°C) and the six fan headers, looked up by hwmon name in one scan. A header calibrated in cal
+    (load_calibrations) reports its duty on CoolerControl's true-duty scale, the one its curves use."""
     h = hwmons()
     k, a, n = h.get("k10temp"), h.get("amdgpu"), h.get("nct6687")
     cpu = read_int(f"{k}/temp1_input") if k else None   # Tctl
@@ -170,13 +179,12 @@ def sensors():
         pwm = read_int(f"{n}/pwm{i}")
         fans.append({"label": read(f"{n}/fan{i}_label") or f"Fan {i}",
                      "rpm": read_int(f"{n}/fan{i}_input"),
-                     "duty": None if pwm is None else round(pwm * 100 / 255)})
+                     "duty": None if pwm is None else true_duty((cal or {}).get(f"fan{i}"), round(pwm * 100 / 255))})
     gpu_pwm = read_int(f"{a}/pwm1") if a else None   # the card's firmware curve drives it; read-only here
     gpu_fan = None if not a else {"label": "GPU Fan", "rpm": read_int(f"{a}/fan1_input"),
                                   "duty": None if gpu_pwm is None else round(gpu_pwm * 100 / 255)}
     return {"cpu": None if cpu is None else cpu / 1000,
             "gpu": None if gpu is None else gpu / 1000,
-            "intake_pwm": read_int(f"{n}/pwm3") if n else None,
             "gpu_load": read_int(f"{a}/device/gpu_busy_percent") if a else None,
             "cpu_stat": None if stat is None else (stat[3] + stat[4], sum(stat)),  # (idle + iowait, total)
             "fans": fans, "gpu_fan": gpu_fan}
@@ -197,8 +205,6 @@ def source_level(source, s, ranges=RANGES, chains=None):
         rng = fan_span(source, chains)
         if rng is None:
             duty = None
-        elif source == "fans":
-            duty = None if s["intake_pwm"] is None else s["intake_pwm"] * 100 / 255
         elif source == "gpu-curve":
             duty = None if s["gpu"] is None else interp(gpu_curve(chains), s["gpu"])
         else:
@@ -390,6 +396,59 @@ def load_cc(cpu_model, path=COOLERCONTROL_CONFIG, held=None):
         return resolve_chains(config, cpu_model), role_settings(config, cpu_model)
     except (OSError, tomllib.TOMLDecodeError, KeyError, TypeError, ValueError, AttributeError):
         return {}, {}
+
+def load_calibrations(config=COOLERCONTROL_CONFIG, path=COOLERCONTROL_CALIBRATIONS):
+    """The board's headers CoolerControl calibrated with a smooth curve, {"fan1": calibration}, from its world-readable
+    calibrations.json (the board's uid from config); {} when unreadable. A calibrated header's curves and fixed speeds
+    are on the true-duty scale (1 % is the fan's lowest steady speed), while its hwmon pwm keeps the chip's duty."""
+    try:
+        with open(config, "rb") as f:
+            board = next(uid for uid, name in tomllib.load(f)["devices"].items() if name == "nct6687")
+        with open(path) as f:
+            entries = json.load(f)["calibrations"]
+        cals = {e["channel_name"]: e["calibration"] for e in entries
+                if e["device_uid"] == board and e["calibration"]["curve_kind"] == "Smooth"}
+        for c in cals.values():   # a field CoolerControl renamed fails here, not in sensors() every tick
+            true_duty(c, 99)        # 99: past any knee, so it reads every field, rpm_max too
+        return cals
+    except (OSError, tomllib.TOMLDecodeError, ValueError, KeyError, TypeError, AttributeError, StopIteration):
+        return {}
+
+def true_duty(cal, duty):
+    """A chip duty (0-100) as CoolerControl shows it for a fan with this smooth calibration (coolercontrold 5.1.1,
+    calibration/curve.rs device_to_true_duty, rounded the same way); duty unchanged without one."""
+    if cal is None or duty is None:
+        return duty
+    duty = min(100, round(duty))
+    if duty in (0, 100):
+        return duty
+    down, sustain = cal["down_curve"], cal["min_sustain_duty"]
+    above = down[next((i for i, p in enumerate(down) if p["duty"] >= sustain), len(down)):]
+
+    def rpm_at(curve, d):   # linear between samples, clamped at both ends
+        if not curve:
+            return 0
+        if d <= curve[0]["duty"]:
+            return curve[0]["rpm"]
+        if d >= curve[-1]["duty"]:
+            return curve[-1]["rpm"]
+        hi = next(i for i, p in enumerate(curve) if p["duty"] > d)
+        lo, top = curve[hi - 1], curve[hi]
+        span = top["duty"] - lo["duty"]
+        return lo["rpm"] if span == 0 else lo["rpm"] + max(0, top["rpm"] - lo["rpm"]) * (d - lo["duty"]) // span
+
+    floor = next((p["rpm"] for p in down if p["duty"] == sustain), None)
+    floor = rpm_at(down, sustain) if floor is None else floor
+    if duty < sustain:   # under the sustain floor CoolerControl counts the fan as stopped
+        return 0
+    low = rpm_at(above, duty)
+    if low <= floor:
+        return 1
+    mid = (low + max(rpm_at(above, duty + 1), low)) // 2
+    if mid >= cal["rpm_max"]:
+        return 100
+    span = cal["rpm_max"] - floor
+    return min(100, max(1, ((mid - floor) * 100 + span // 2) // span))
 
 
 def cc_modes(path=COOLERCONTROL_MODES):
@@ -1731,7 +1790,7 @@ def run(board, gpu_led):
     amdgpu = hwmon("amdgpu")
     gpu_crit = ((read_int(f"{amdgpu}/temp2_crit") if amdgpu else None) or GPU_CRIT * 1000) / 1000
     chains, config_mtime, lag_counts, hot_ticks = {}, object(), {}, {}
-    roles, mode, modes = {}, "", []
+    roles, mode, modes, cal = {}, "", [], {}
     cc, cc_at, cc_plan = CoolerControl(), 0.0, None
     labels = {}
     cfg, config_errors = parse_config({})
@@ -1767,16 +1826,14 @@ def run(board, gpu_led):
                 cc.submit("check")
             cc_at = now + 60
         if now >= status_at:
-            try:
-                mtime = os.stat(COOLERCONTROL_CONFIG).st_mtime
-            except OSError:
-                mtime = None
-            if mtime != config_mtime:   # CoolerControl rewrites it after every change
+            # CoolerControl rewrites config.toml after every change, calibrations.json after a calibration
+            mtime = (modified(COOLERCONTROL_CONFIG), modified(COOLERCONTROL_CALIBRATIONS))
+            if mtime != config_mtime:
                 held = {fan: uid for h in cc.held().values() for fan, uid in h["fans"].items()}
-                (chains, roles), config_mtime = load_cc(cpu_model, held=held), mtime
+                (chains, roles), cal, config_mtime = load_cc(cpu_model, held=held), load_calibrations(), mtime
             mode, modes = cc_modes()
         if now >= sense_at:
-            s, sense_at = sensors(), now + SENSE
+            s, sense_at = sensors(cal), now + SENSE
             labels = {f"fan{i}": f["label"] for i, f in enumerate(s["fans"], 1)}
             s["cpu_load"], prev_stat = cpu_load(prev_stat, s["cpu_stat"]), s["cpu_stat"]
             seen = widen(seen, s)

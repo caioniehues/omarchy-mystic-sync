@@ -8,8 +8,9 @@ Machine: MSI B650 GAMING PLUS WIFI (MS-7E26), Ryzen 5 7600X, Sapphire RX 7800 XT
 ## Fans (working)
 - Driver: `nct6687d-dkms-git` (AUR); `nct6683` blacklisted in `/etc/modprobe.d/nct6683_blacklist.conf`,
   loaded via `/etc/modules-load.d/nct6687.conf`. Old `/etc/modules-load.d/nct6683.conf.disabled`.
-- Headers: fan1 CPU, fan2 Pump (both = air-cooler fans), fan3 System #1 (6 intake on splitter),
-  fan4-6 System #2-4 (exhaust).
+- Headers: fan1 CPU, fan2 Pump (both = air-cooler fans), fan3 System #1 (3 intake fans from an MSI MAG CoreLiquid
+  M360 kit, one rpm), fan4-6 System #2-4 (exhaust, Nox H-Fan Pro). The other 3 intake fans, Nox Hummer Easy Link
+  Lite (3-pin), run from the GPU's fan header, so they follow the card, not CoolerControl.
 - CoolerControl 5.1.1 (`coolercontrold`, API 127.0.0.1:11987, login CCAdmin / default password, change it).
   The panel writes through the API with a write-access token (`~/.config/caio.thermal-rgb/coolercontrol-token`).
   - Base setup (what Restore returns to): CoolerControl's generated **Performance** set. fan1, fan2 → "CPU Cooler
@@ -22,13 +23,58 @@ Machine: MSI B650 GAMING PLUS WIFI (MS-7E26), Ryzen 5 7600X, Sapphire RX 7800 XT
     drive no header.
 - Stress test (all-core, on the older `p_*` curves): Tctl levels off at 87-88 °C, cooler 90 %, case 72 %.
 
+### Calibration and true duty (CoolerControl 5.x, 2026-12-04)
+- fan1-6 are calibrated (`/etc/coolercontrol/calibrations.json`, world-readable). A calibrated header's curves, fixed
+  speeds and shown duty are **true duty**: 1 % is the fan's lowest steady speed, 0 % is "off" (chip duty 0). hwmon's
+  `pwmN` keeps the chip duty, so the engine converts it (`true_duty`, a port of `device_to_true_duty` in
+  `calibration/curve.rs`, tag 5.1.1). Steady readings matched CoolerControl's `/status` within 1 point (it shows the
+  duty it commanded, which can sit 1 above the inverse). The installed `/usr/bin/coolercontrold` 5.1.1-2 has the same
+  function at `0x1319f50` (rizin through REA: its asserts carry curve.rs lines 317 and 342, as in the tag, and its
+  branches match), with the floor lookup at `0x131a510`.
+- No fan here stops at chip duty 0. Each holds a floor up to a knee: CPU/Pump ~410/385 rpm to 18 %, intake ~530 rpm
+  to 12 %, exhaust ~735/717/665 rpm to 24-28 %. So true 0 % and 1 % spin the same; 1 % maps to chip 23-25 % on the
+  exhaust. The driver passes 0 through untouched (Ghidra on the loaded `nct6687.ko`: `nct6687_write_hwmon`,
+  `nct6687_write_target`).
+- Profiles made before calibration are read on the new scale: auto-create (the panel's presets) marks converted ones
+  `(…, Calibrated)`. The preset Modes were regenerated after calibration for that reason.
+
+### BIOS and EC (7E26 BIOS 1.O4, 2026-12-04)
+- The live HII database (address and length in the `HiiDB` EFI variable, a `Reserved` range readable through
+  `/dev/mem`) holds the Setup forms; IFRExtractor-RS form package 8 with string package 16 gives Hardware Monitor.
+  Copies and decoders: `~/.local/share/caio.thermal-rgb/bios-2026-12-04/` (`decode.py`, `ecdump.py`, `after-dc.sh`).
+- `Setup` variable (`ec87d643-…`) offsets: fan type select CPU `0x37C` (Auto Detect), Pump `0x394` (PWM), SYS Fan1-4
+  `0x3AC 0x3C7 0x3E2 0x3FD` (0 PWM, 1 DC, 2 Auto). SYS Fan1-4 are set to **PWM**; the factory default (`StdDefaults`)
+  is DC. Smart Fan is enabled on all; SYS Fan2-4 curves are 0/25/58/75 % at 0/45/70/85 °C.
+- EC port 1 (`0xA24` page, `0xA25` index, `0xA26` data). With the driver unloaded the firmware drives everything:
+  `0xA00` (manual bits) 0, chip duty out (`0x160+`) 38/38/31/12/12/12 % with the exhaust still at its floor,
+  `0xA08-0xA0F` 0x40 each, FANOUT_CFG `0x1D0+` a0 a2 aa ac ae b0 b2 a4 (bit 7 enabled; the rest undocumented).
+  Never read it with the driver loaded: an interleaved access can send one of the driver's writes to the wrong register.
+- On Windows the intake and exhaust fans stopped at 0 % and the cooler did not. Fan Control (LibreHardwareMonitor)
+  writes the same registers as the driver on a B650 (`Nct677X.cs` plain NCT6687D path: `0xA00` bit, `0xA28+`,
+  `0xA01` handshake; `LpcIO.cs` keeps NCT6687DR for B840/B850/B860/X870/Z890), so the difference is most likely the
+  header mode (inferred, not seen in the BIOS then): SYS Fan1-4 were still at the DC default, set to PWM by hand later;
+  the cooler's headers were PWM/Auto all
+  along. No fan model here lists a 0 rpm mode on PWM: Nox H-Fan Pro 600-2200 rpm, start voltage 7 V
+  (nox-xtreme.com/en/cooling/h-fan-pro); M360 fans up to 2000 rpm at 21.6-78.7 CFM, so a ~550 rpm minimum, which
+  matches fan3's 530 rpm floor (msi.com MAG-CORELIQUID-M360/Specification). The Easy Link Lite fans stop with the
+  GPU's zero rpm (amdgpu `gpu_od/fan_ctrl/fan_zero_rpm_enable` 1, stop temperature 55 °C).
+- Manual (B650 GAMING PLUS WIFI, p. 41): SYS_FAN1~4 default to DC mode, 2 A / 24 W each; CPU_FAN1 Auto and
+  PUMP_FAN1 PWM, 3 A / 36 W. In DC mode pin 2 carries the control voltage and pin 4 is not connected, so a 4-pin fan
+  sees its PWM input open (full speed) and only the voltage sets its speed.
+- DC Mode tried on SYS Fan1-4 (2026-12-04 10:16-10:46) and put back to PWM. With DC every SYS fan stops: below
+  chip duty 18 % (intake) and 28-35 % (exhaust), but once running the exhaust can't go below ~750-1000 rpm (Nox
+  start voltage 7 V) vs ~660-740 rpm on PWM; the intake's floor drops to 357 rpm. With the driver unloaded the
+  firmware's 29 % stopped fan4 and fan5. The EC pages 0x01, 0x0A, 0x0C, 0x0E show no mode bit (FANOUT_CFG `0x1D0+`
+  unchanged); only readings differ. Both calibrations and the scripts (`after-dc.sh`, `after-pwm.sh`, which restores
+  `calibrations-pwm.json`) are in the folder above.
+
 ### State left at the end of the 2026-12-04 session
-- Active Mode **Thermal RGB · CPU Silent · Case Silent** (chosen in the panel). Also kept: Mode "CPU Silent · Case
-  Performance".
+- Active Mode **Thermal RGB · CPU Balanced · Case Balanced**, regenerated after calibration (`(Balanced, Calibrated)`
+  profiles); the four older Thermal RGB Modes were deleted.
 - CPU smoothing was set to 4 s by mistake, then back to the preset's 8 s; the unused `Auto EMA temp1 4s` sensor
   remains.
 - `~/.local/state/caio.thermal-rgb/cc-snapshot.json` exists: Restore (`r` in the wide view) returns to the
-  Performance base and deletes the 5 profiles, 1 function, 3 sensors and 2 Modes made since.
+  Performance base and deletes the profiles, functions, sensors and Modes made since (Modes already gone are skipped).
 
 ## RGB hardware
 - GPU: Sapphire Nitro Glow V3 chip over i2c (`i2c-dev` loaded at boot); register map in `docs/nitro-glow.md`.
