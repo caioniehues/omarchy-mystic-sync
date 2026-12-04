@@ -233,11 +233,12 @@ def widen(seen, s):
     return out
 
 
-def stalled(fans, counts, floor):
-    """Labels of fans at 0 rpm for STALL_TICKS calls in a row while driven at the curves' floor or more (a fan at 0 %
-    duty may be stopped on purpose); counts carries the runs between calls."""
+def stalled(fans, counts, floor, floors=None):
+    """Labels of fans at 0 rpm for STALL_TICKS calls in a row while driven at their curve's floor or more (a fan at 0 %
+    duty may be stopped on purpose): floors by label (each role's lowest duty), else floor. counts carries the runs
+    between calls."""
     for f in fans:
-        driven = f["rpm"] == 0 and f["duty"] and f["duty"] >= floor
+        driven = f["rpm"] == 0 and f["duty"] and f["duty"] >= (floors or {}).get(f["label"], floor)
         counts[f["label"]] = counts.get(f["label"], 0) + 1 if driven else 0
     return [label for label, n in counts.items() if n >= STALL_TICKS]
 
@@ -1791,7 +1792,9 @@ def run(board, gpu_led):
             history.append([round(s["cpu"], 1) if s["cpu"] is not None else None,
                             round(s["gpu"], 1) if s["gpu"] is not None else None])
             temps = [t for t in (s["cpu"], s["gpu"]) if t is not None]
-            stopped = stalled(s["fans"], stall_counts, floor)
+            floors = {labels[fan]: rng[0] for role, rng in role_ranges.items() if rng
+                      for fan in ROLES[role] if fan in labels}
+            stopped = stalled(s["fans"], stall_counts, floor, floors)
             status = {"cpu": s["cpu"], "gpu": s["gpu"], "hot": max(temps) if temps else None,
                       "cpu_load": None if s["cpu_load"] is None else round(s["cpu_load"]), "gpu_load": s["gpu_load"],
                       "fans": [dict(f, stalled=f["label"] in stopped)

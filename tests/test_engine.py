@@ -1066,6 +1066,12 @@ class FanStall(unittest.TestCase):
         self.assertEqual(engine.stalled(self.fans(0, 60), counts, 30), ["CPU Fan"])
         self.assertEqual(engine.stalled(self.fans(900, 60), counts, 30), [])
 
+    def test_each_fan_is_driven_from_its_own_roles_lowest_duty(self):
+        counts = {}
+        for _ in range(engine.STALL_TICKS):   # Balanced lets the CPU fans run at 30 %, below the intake's 40 %
+            out = engine.stalled(self.fans(0, 35), counts, 40, {"CPU Fan": 30})
+        self.assertEqual(out, ["CPU Fan"])
+
     def test_stopped_on_purpose_or_unreadable_is_not_a_stall(self):
         counts = {}
         for fans in [self.fans(0, 0), self.fans(0, 20), self.fans(None, 60)] * engine.STALL_TICKS:
