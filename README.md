@@ -90,6 +90,7 @@ mystic-sync units) at the same time: they would fight over the colours.
 ## Usage
 
 - Left click: open the panel. Middle click: lights off/on.
+- In the panel: `1`, `2`, `3` or Left/Right (`h`/`l`) switch tabs, Esc closes.
 - IPC, for keybinds and scripts (`omarchy-shell caio.thermal-rgb <method>`):
   `open`, `close`, `toggle`, `pause`, `resume`, `togglePause`, `lightsOff`
   (toggles), and `status` (JSON: temperatures, loads, LED colours, health).

@@ -304,6 +304,9 @@ Panel {
       select(-1)
     }
     if (activeTab === "overview" && typeof sparkline !== "undefined") sparkline.requestPaint()
+    scrollArea.ScrollBar.vertical.position = 0
+    // A field clicked on the last tab is hidden now, and would keep the keyboard from the tab keys.
+    if (opened) keyCatcher.forceActiveFocus()
   }
 
   Connections {
@@ -311,6 +314,28 @@ Panel {
     function onHistoryChanged() {
       if (root.opened && root.activeTab === "overview" && typeof sparkline !== "undefined")
         sparkline.requestPaint()
+    }
+  }
+
+  component SectionHeading: Row {
+    id: heading
+    property string icon
+    property string text
+    spacing: Style.space(6)
+    Text {
+      textFormat: Text.PlainText
+      color: root.popupText
+      font.family: Style.font.family
+      font.pixelSize: Style.font.bodySmall
+      text: heading.icon
+    }
+    Text {
+      textFormat: Text.PlainText
+      color: root.popupText
+      font.family: Style.font.family
+      font.pixelSize: Style.font.bodySmall
+      font.bold: true
+      text: heading.text
     }
   }
 
@@ -385,17 +410,93 @@ Panel {
     open: root.opened
     focusTarget: keyCatcher
     contentWidth: panel.fittedContentWidth(Style.space(360))
-    contentHeight: panel.fittedContentHeight(column.implicitHeight, Style.space(760))
+    // One frame for every tab, so switching tabs doesn't resize the card; a longer tab scrolls under the tabs.
+    contentHeight: panel.cappedContentHeight(Style.space(620))
 
     PanelKeyCatcher {
       id: keyCatcher
       anchors.fill: parent
       onCloseRequested: root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
+      // 1-3 pick a tab; Left/Right (h/l) step through them, as they move along a row in the shell's other panels.
+      onTextKey: function(text) {
+        const option = tabGroup.options[Number(text) - 1]
+        if (option) root.activeTab = option.value
+      }
+      onMoveRequested: function(dx) {
+        const n = tabGroup.options.length
+        if (dx !== 0) root.activeTab = tabGroup.options[(tabGroup.selectedOptionIndex() + dx + n) % n].value
+      }
+
+      Column {
+        id: pinned
+        width: parent.width
+        spacing: Style.space(8)
+
+        PanelHero {
+          width: parent.width
+          title: "Thermal RGB"
+          meta: {
+            var s = root.service
+            if (!s || !s.engineRunning) return strings.t("hero.stopped")
+            function n(v) { return v === null || v === undefined ? "--" : Commons.I18n.formatNumber(Math.round(v)) }
+            return strings.t("hero.meta").arg(n(s.cpu)).arg(n(s.cpuLoad)).arg(n(s.gpu)).arg(n(s.gpuLoad))
+          }
+          foreground: root.popupText
+          fontFamily: Style.font.family
+          iconComponent: Component {
+            Text {
+              textFormat: Text.PlainText
+              text: "󰈐"
+              color: root.ink
+              font.family: Style.font.family
+              font.pixelSize: Style.font.display
+            }
+          }
+          trailingControl: Component {
+            ToggleSwitch {
+              visible: root.service !== null && root.service.engineRunning
+              checked: root.service !== null && !root.service.paused
+              foreground: root.popupText
+              onToggled: root.saveSettings({ enabled: !checked })
+            }
+          }
+        }
+
+        Text {
+          visible: root.service !== null && root.service.paused
+          width: parent.width
+          wrapMode: Text.WordWrap
+          textFormat: Text.PlainText
+          color: root.popupText
+          font.family: Style.font.family
+          font.pixelSize: Style.font.bodySmall
+          text: strings.t("hero.paused")
+        }
+
+        // Top navigation tabs: Overview / Compose / Setup
+        ButtonGroup {
+          id: tabGroup
+          width: parent.width
+          options: [
+            { value: "overview", label: strings.t("tab.overview"), icon: "󰊚" },
+            { value: "compose", label: strings.t("tab.compose"), icon: "󰏘" },
+            { value: "setup", label: strings.t("tab.setup"), icon: "󰒓" }
+          ]
+          value: root.activeTab
+          foreground: root.popupText
+          fontFamily: Style.font.family
+          onChanged: function(v) { root.activeTab = v }
+        }
+      }
 
       ScrollView {
         id: scrollArea
-        anchors.fill: parent
+        anchors.top: pinned.bottom
+        anchors.topMargin: Style.space(8)
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
         clip: true
         ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
 
@@ -403,61 +504,6 @@ Panel {
           id: column
           width: scrollArea.availableWidth
           spacing: Style.space(8)
-
-          PanelHero {
-            width: parent.width
-            title: "Thermal RGB"
-            meta: {
-              var s = root.service
-              if (!s || !s.engineRunning) return strings.t("hero.stopped")
-              function n(v) { return v === null || v === undefined ? "--" : Commons.I18n.formatNumber(Math.round(v)) }
-              return strings.t("hero.meta").arg(n(s.cpu)).arg(n(s.cpuLoad)).arg(n(s.gpu)).arg(n(s.gpuLoad))
-            }
-            foreground: root.popupText
-            fontFamily: Style.font.family
-            iconComponent: Component {
-              Text {
-                textFormat: Text.PlainText
-                text: "󰈐"
-                color: root.ink
-                font.family: Style.font.family
-                font.pixelSize: Style.font.display
-              }
-            }
-            trailingControl: Component {
-              ToggleSwitch {
-                visible: root.service !== null && root.service.engineRunning
-                checked: root.service !== null && !root.service.paused
-                foreground: root.popupText
-                onToggled: root.saveSettings({ enabled: !checked })
-              }
-            }
-          }
-
-          Text {
-            visible: root.service !== null && root.service.paused
-            width: parent.width
-            wrapMode: Text.WordWrap
-            textFormat: Text.PlainText
-            color: root.popupText
-            font.family: Style.font.family
-            font.pixelSize: Style.font.bodySmall
-            text: strings.t("hero.paused")
-          }
-
-          // Top navigation tabs: Overview / Compose / Setup
-          ButtonGroup {
-            width: parent.width
-            options: [
-              { value: "overview", label: strings.t("tab.overview") },
-              { value: "compose", label: strings.t("tab.compose") },
-              { value: "setup", label: strings.t("tab.setup") }
-            ]
-            value: root.activeTab
-            foreground: root.popupText
-            fontFamily: Style.font.family
-            onChanged: function(v) { root.activeTab = v }
-          }
 
           // ================================================================
           // TAB 1: OVERVIEW
@@ -663,6 +709,7 @@ Panel {
                 id: lightsBtn
                 anchors.verticalCenter: parent.verticalCenter
                 text: root.service && root.service.lightsOff ? strings.t("popup.lights_on") : strings.t("popup.lights_off")
+                iconText: root.service && root.service.lightsOff ? "󰛨" : "󰌶"
                 bordered: true
                 foreground: root.popupText
                 onClicked: root.saveSettings({ lightsOff: !(root.service && root.service.lightsOff) })
@@ -783,11 +830,13 @@ Panel {
               spacing: Style.space(8)
               Button {
                 text: strings.t("popup.curves")
+                iconText: "󰏌"
                 foreground: root.popupText
                 onClicked: root.bar.run("xdg-open http://127.0.0.1:11987")
               }
               Button {
                 text: strings.t("popup.reset")
+                iconText: "󰑐"
                 foreground: root.popupText
                 enabled: root.service && root.service.engineRunning
                 onClicked: if (root.service) root.service.resetLeds()
@@ -1134,6 +1183,7 @@ Panel {
               Button {
                 anchors.verticalCenter: parent.verticalCenter
                 text: strings.t("composer.use_seen")
+                iconText: "󰄬"
                 bordered: true
                 foreground: root.popupText
                 onClicked: {
@@ -1160,6 +1210,7 @@ Panel {
               spacing: Style.space(6)
               Button {
                 text: strings.t("composer.sweep")
+                iconText: "󰐊"
                 enabled: root.service && root.service.engineRunning && root.cStops.length >= 2
                 bordered: true
                 foreground: root.popupText
@@ -1167,18 +1218,21 @@ Panel {
               }
               Button {
                 text: strings.t("composer.duplicate")
+                iconText: "󰆏"
                 bordered: true
                 foreground: root.popupText
                 onClicked: if (root.service) root.loadPalette(root.service.casePalette, true)
               }
               Button {
                 text: strings.t("composer.save")
+                iconText: "󰆓"
                 bordered: true
                 foreground: root.popupText
                 onClicked: root.savePalette()
               }
               Button {
                 text: strings.t("composer.delete")
+                iconText: "󰆴"
                 visible: root.settings.palettes !== undefined && root.settings.palettes !== null
                   && root.settings.palettes[root.cName] !== undefined
                 bordered: true
@@ -1206,12 +1260,8 @@ Panel {
             width: parent.width
             spacing: Style.space(8)
 
-            Text {
-              textFormat: Text.PlainText
-              color: root.popupText
-              font.family: Style.font.family
-              font.pixelSize: Style.font.bodySmall
-              font.bold: true
+            SectionHeading {
+              icon: "󰈐"
               text: strings.t("setup.case_source")
             }
             Flow {
@@ -1230,12 +1280,8 @@ Panel {
               }
             }
 
-            Text {
-              textFormat: Text.PlainText
-              color: root.popupText
-              font.family: Style.font.family
-              font.pixelSize: Style.font.bodySmall
-              font.bold: true
+            SectionHeading {
+              icon: "󰢮"
               text: strings.t("setup.gpu_source")
             }
             Flow {
@@ -1254,12 +1300,8 @@ Panel {
               }
             }
 
-            Text {
-              textFormat: Text.PlainText
-              color: root.popupText
-              font.family: Style.font.family
-              font.pixelSize: Style.font.bodySmall
-              font.bold: true
+            SectionHeading {
+              icon: "󰏘"
               text: strings.t("setup.gpu_palette")
             }
             Flow {
@@ -1285,12 +1327,8 @@ Panel {
               }
             }
 
-            Text {
-              textFormat: Text.PlainText
-              color: root.popupText
-              font.family: Style.font.family
-              font.pixelSize: Style.font.bodySmall
-              font.bold: true
+            SectionHeading {
+              icon: "󰥛"
               text: strings.t("setup.effect")
             }
             ButtonGroup {
@@ -1307,12 +1345,8 @@ Panel {
               onChanged: function(v) { root.saveSettings({ effect: v }) }
             }
 
-            Text {
-              textFormat: Text.PlainText
-              color: root.popupText
-              font.family: Style.font.family
-              font.pixelSize: Style.font.bodySmall
-              font.bold: true
+            SectionHeading {
+              icon: "󱁑"
               text: strings.t("setup.headers")
             }
             Repeater {
@@ -1347,12 +1381,8 @@ Panel {
               }
             }
 
-            Text {
-              textFormat: Text.PlainText
-              color: root.popupText
-              font.family: Style.font.family
-              font.pixelSize: Style.font.bodySmall
-              font.bold: true
+            SectionHeading {
+              icon: "󰏤"
               text: strings.t("setup.rest")
             }
             Flow {
