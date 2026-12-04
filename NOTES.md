@@ -28,23 +28,22 @@ Machine: MSI B650 GAMING PLUS WIFI (MS-7E26), Ryzen 5 7600X, Sapphire RX 7800 XT
 - Stress test (all-core, on the older `p_*` curves): Tctl levels off at 87-88 °C, cooler 90 %, case 72 %.
 
 ### Calibration and true duty (CoolerControl 5.x, 2026-12-04)
-- fan1-6 are calibrated (`/etc/coolercontrol/calibrations.json`, world-readable). A calibrated header's curves, fixed
+- fan1, fan2, fan3, fan5 and fan6 were calibrated again after the layout change (2026-12-04, 14:53-15:14); fan4, empty
+  now, keeps its old one (`/etc/coolercontrol/calibrations.json`, world-readable). A calibrated header's curves, fixed
   speeds and shown duty are **true duty**: 1 % is the fan's lowest steady speed, 0 % is "off" (chip duty 0). hwmon's
   `pwmN` keeps the chip duty, so the engine converts it (`true_duty`, a port of `device_to_true_duty` in
   `calibration/curve.rs`, tag 5.1.1). Steady readings matched CoolerControl's `/status` within 1 point (it shows the
   duty it commanded, which can sit 1 above the inverse). The installed `/usr/bin/coolercontrold` 5.1.1-2 has the same
   function at `0x1319f50` (rizin through REA: its asserts carry curve.rs lines 317 and 342, as in the tag, and its
-  branches match), with the floor lookup at `0x131a510`.
-- No fan here stops at chip duty 0. Each holds a floor up to a knee: CPU/Pump ~410/385 rpm to 18 %, intake ~530 rpm
-  to 12 %, exhaust ~735/717/665 rpm to 24-28 %. So true 0 % and 1 % spin the same; 1 % maps to chip 23-25 % on the
-  exhaust. The driver passes 0 through untouched (Ghidra on the loaded `nct6687.ko`: `nct6687_write_hwmon`,
-  `nct6687_write_target`).
+  branches match), with the floor lookup at `0x131a510`. After the recalibration the running engine reloaded it, and
+  its duty for each header matched `/status` (47, 47, 39, 39, 24 %).
+- Only the bottom intake (fan5, DC) stops: 0 rpm to chip 18 %, 341 rpm at 20 % (CoolerControl's start duty), so true
+  1 % is chip 20 %. The others hold a floor up to a knee: CPU, Pump and exhaust (H-Fan Pro) ~770 rpm to 24 %, the side
+  intake (fan3) ~535 rpm to 12 %; true 1 % is chip 4, 4, 2 and 1 %, and true 0 % and 1 % spin the same. Top speeds:
+  2371, 2343, 1948, 1197 and 2352 rpm (fan1, 2, 3, 5, 6). The driver passes 0 through untouched (Ghidra on the
+  loaded `nct6687.ko`: `nct6687_write_hwmon`, `nct6687_write_target`).
 - Profiles made before calibration are read on the new scale: auto-create (the panel's presets) marks converted ones
   `(…, Calibrated)`. The preset Modes were regenerated after calibration for that reason.
-- **Stale since the layout change** (floors above are from the old layout): fan1, fan2 and fan5 have other fans now,
-  and `calibrations.json` still holds the DC-mode set for fan3-6 (same as `calibrations-dc.json`, see BIOS and EC)
-  while SYS Fan1, 2 and 4 run PWM. Until fan1, fan2, fan3, fan5 and fan6 are calibrated again in CoolerControl, their
-  true duty and the stall floors are off.
 
 ### BIOS and EC (7E26 BIOS 1.O4, 2026-12-04)
 - The live HII database (address and length in the `HiiDB` EFI variable, a `Reserved` range readable through
@@ -95,7 +94,7 @@ Machine: MSI B650 GAMING PLUS WIFI (MS-7E26), Ryzen 5 7600X, Sapphire RX 7800 XT
   They're two LED types, so the same colour looks slightly different (the "purple-ish blue").
   On a splitter you can't correct one model separately. One of the board's second headers is dead
   (logged here as "JRGB2" and in mystic-sync as "JRAINBOW2"; probably the same header, not re-checked).
-- Exhaust fans and the cooler have no lighting.
+- The exhaust fan and the cooler's fans have no lighting.
 
 ## Working method: per-LED "sync" Direct mode (smooth, no flicker, verified by eye at 30 fps)
 1. Enable: send report 0x52 built from scratch the way OpenRGB's `enable_per_led_msg` is
