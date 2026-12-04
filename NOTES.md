@@ -180,7 +180,7 @@ Machine: MSI B650 GAMING PLUS WIFI (MS-7E26), Ryzen 5 7600X, Sapphire RX 7800 XT
 ## Omarchy plugin gotchas
 - The repo is the plugin folder itself (`~/.config/omarchy/plugins/caio.thermal-rgb`; `~/Projects/mine/omarchy-thermal-rgb`
   links to it), because `omarchy plugin validate` and the plugin rules refuse symlinks. `omarchy plugin remove`
-  runs `rm -rf` on a folder with `.git`, and this checkout has no remote.
+  runs `rm -rf` on a folder with `.git`, and commits not pushed to `origin` go with it.
 - Saving `i18n/en.json` reloads its strings live, but an edited `Panel.qml` was still the old one in the open panel:
   run `omarchy-restart-shell` after editing QML. The service is `keepLoaded`, so `Service.qml` changes always need
   the restart. Editing `engine.py` only needs the engine restarted (kill its PID; the service restarts it).
