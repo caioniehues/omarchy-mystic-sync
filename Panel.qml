@@ -99,6 +99,14 @@ Panel {
     return null
   }
   readonly property real cardGap: Style.space(8)
+
+  // Every key the panel takes, for the ? sheet (omadocker's ShortcutSheet); README's Usage says the same.
+  readonly property var keyList: [
+    { keys: "1  2  3", text: "keys.tabs" }, { keys: "← →  h l", text: "keys.step" },
+    { keys: "↑ ↓  j k", text: "keys.scroll" }, { keys: "e", text: "keys.fans" },
+    { keys: "?", text: "keys.sheet" }, { keys: "Esc", text: "keys.close" }
+  ]
+  property bool keySheet: false
   readonly property real cardWidth: (scrollArea.availableWidth - 2 * cardGap) / 3
 
   // ---- colour math (mirrors engine.py: rgb, hsv, oklch) ----
@@ -312,7 +320,7 @@ Panel {
   }
 
   onOpenedChanged: {
-    if (!opened) { activeTab = "overview"; select(-1) }
+    if (!opened) { activeTab = "overview"; select(-1); keySheet = false }
     else if (typeof sparkline !== "undefined") sparkline.requestPaint()
   }
   onActiveTabChanged: {
@@ -716,11 +724,13 @@ Panel {
     PanelKeyCatcher {
       id: keyCatcher
       anchors.fill: parent
-      onCloseRequested: root.close()
+      onCloseRequested: if (root.keySheet) root.keySheet = false; else root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
       // 1-3 pick a tab; Left/Right (h/l) step through them, as they move along a row in the shell's other panels;
       // Up/Down (j/k) scroll the tab; e opens and closes the wide fan view, where 1-3 go back to a tab.
       onTextKey: function(text) {
+        if (text === "?") { root.keySheet = !root.keySheet; return }
+        if (root.keySheet) return
         if (text === "e") { root.setExpanded(!root.expanded); return }
         const option = tabGroup.options[Number(text) - 1]
         if (!option) return
@@ -728,6 +738,7 @@ Panel {
         if (root.expanded) root.setExpanded(false)
       }
       onMoveRequested: function(dx, dy) {
+        if (root.keySheet) return
         const n = tabGroup.options.length
         if (dx !== 0 && !root.expanded) root.activeTab = tabGroup.options[(tabGroup.selectedOptionIndex() + dx + n) % n].value
         const scroll = scrollArea.ScrollBar.vertical
@@ -1876,6 +1887,57 @@ Panel {
               font.pixelSize: Style.font.caption
               text: root.service ? root.service.boardInfo : ""
             }
+          }
+        }
+      }
+
+      Rectangle {
+        anchors.fill: parent
+        visible: root.keySheet
+        z: 10
+        color: Commons.Color.popups.background
+        MouseArea { anchors.fill: parent; onClicked: root.keySheet = false }
+        Column {
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.verticalCenter: parent.verticalCenter
+          spacing: Style.space(8)
+          SectionHeader { icon: "󰌌"; text: strings.t("keys.title") }
+          Repeater {
+            model: root.keyList
+            Row {
+              id: keyRow
+              required property var modelData
+              width: parent.width
+              spacing: Style.space(8)
+              Text {
+                width: Style.space(96)
+                textFormat: Text.PlainText
+                color: Commons.Color.accent
+                font.family: Style.font.family
+                font.pixelSize: Style.font.bodySmall
+                font.bold: true
+                text: keyRow.modelData.keys
+              }
+              Text {
+                width: parent.width - Style.space(104)
+                wrapMode: Text.WordWrap
+                textFormat: Text.PlainText
+                color: root.popupText
+                font.family: Style.font.family
+                font.pixelSize: Style.font.bodySmall
+                text: strings.t(keyRow.modelData.text)
+              }
+            }
+          }
+          Text {
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            textFormat: Text.PlainText
+            color: Qt.darker(root.popupText, 1.8)
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+            text: strings.t("keys.back")
           }
         }
       }

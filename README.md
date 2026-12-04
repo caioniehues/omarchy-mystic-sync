@@ -96,7 +96,7 @@ mystic-sync units) at the same time: they would fight over the colours.
 
 - Left click: open the panel. Middle click: lights off/on.
 - In the panel: `1`, `2`, `3` or Left/Right (`h`/`l`) switch tabs, Up/Down (`j`/`k`) scroll, `e` opens and
-  closes the wide fan view, Esc closes.
+  closes the wide fan view, `?` lists these keys, Esc closes.
 - IPC, for keybinds and scripts (`omarchy-shell caio.thermal-rgb <method>`):
   `open`, `close`, `toggle`, `pause`, `resume`, `togglePause`, `lightsOff`
   (toggles), and `status` (JSON: temperatures, loads, LED colours, health, fans).
