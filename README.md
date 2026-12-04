@@ -62,7 +62,8 @@ I²C) from one stdlib-only Python script; no OpenRGB server.
   was taken and how many of each it deletes, and whether the active Mode is one of them.
 - The keyboard panel (`omarchy-shell caio.thermal-rgb toggle`) opens on a header
   with the live CPU/GPU temperatures and loads and the pause switch, over three tabs
-  (`Overview` / `Compose` / `Setup`): a 60 s CPU/GPU thermal sparkline,
+  (`Overview` / `Compose` / `Setup`): a CPU/GPU thermal sparkline over the last
+  1 min, 10 min or 1 h with the lowest and highest reading in it, a
   dual-marker palette scale, quick brightness & lights toggle, fan headers with
   duty bars, inline source and paused-look controls, and a
   draggable-stop palette composer whose stops read in the source's units (°C,
@@ -91,8 +92,15 @@ Hyprland .socket2.sock, /proc ────────┘
 and the wide fan view is its own file (`OverviewTab`, `ComposeTab`, `SetupTab`,
 `FansView` with a `FanCard` and its `CurveChart` per fan), built the first time the
 panel opens; the rows they share are `SectionHeader`, `StepRow`, `ToggleRow`,
-`ChoiceGrid` and `PlainText`. `Colour.js` and `Curve.js` hold the colour and curve
-maths, tested under Node.
+`ChoiceGrid` and `PlainText`. `Colour.js`, `Curve.js` and `History.js` hold the
+colour, curve and history maths, tested under Node.
+
+The status line carries the readings every second; palettes, fan roles, each
+fan's curves and the engine's lists (sources, built-in palettes, resting looks,
+the custom palette limit) come only when they change, and `Service.qml` keeps the
+last of each. `Service.qml` also keeps the temperature history, in memory: 1 min of
+1 s readings, 10 min of 10 s averages and 1 h of 1 min averages, each point with
+its minimum and maximum.
 
 The plugin's service runs `engine.py` as a child process and restarts it if it
 dies. On its first start after boot the engine USB-resets the board (it does not
@@ -216,6 +224,7 @@ mkdir -p /tmp/qs-import && ln -sfn "$OMARCHY_PATH/shell" /tmp/qs-import/qs
 /usr/lib/qt6/bin/qmllint -I /tmp/qs-import *.qml   # qmllint is not on PATH
 node tests/js/curve.test.js                   # Curve.js, the curve-editing rules
 node tests/js/colour.test.js                  # Colour.js, the panel's previews, against engine.py
+node tests/js/history.test.js                 # History.js, the temperature rings
 ```
 
 qmllint's remaining warnings are `Style.font.*`, `Style.bar`, `Commons.Color.popups`
@@ -229,7 +238,7 @@ mistake planted at the end of each file is reported. It doesn't report a require
 property left unset on a Repeater's delegate either (`FanCard { widget: … }`): open
 every tab and the wide view and read `qs log` too.
 
-CI (`.github/workflows/tests.yml`) runs the unit tests and both Node tests.
+CI (`.github/workflows/tests.yml`) runs the unit tests and the Node tests.
 
 ## History
 

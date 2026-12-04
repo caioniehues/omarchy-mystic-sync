@@ -11,3 +11,5 @@ jobs:
         run: node tests/js/curve.test.js
       - name: Colour.js against engine.py
         run: node tests/js/colour.test.js
+      - name: History.js tests
+        run: node tests/js/history.test.js

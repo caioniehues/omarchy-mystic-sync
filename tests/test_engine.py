@@ -164,6 +164,20 @@ class Config(unittest.TestCase):
             out = engine.fan_status(fans, chains, {"cpu": 30.0, "gpu": 30.0}, counts, {"fan1": 60})
         self.assertEqual((out[0]["held"], out[0]["lagging"], out[1]["lagging"], "held" in out[1]), (60, False, True, False))
 
+    def test_curves_leave_the_fans_and_go_out_only_when_they_change(self):
+        fans = [{"label": "CPU Fan", "rpm": 900, "duty": 40, "channel": "fan1", "profile": "Cooler", "target": 41,
+                 "lagging": False, "shared_with": [], "graphs": [{"points": [[40, 40]]}], "offset": None}]
+        live, curves = engine.split_curves(fans)
+        self.assertEqual(live, [{"label": "CPU Fan", "rpm": 900, "duty": 40, "target": 41, "lagging": False}])
+        self.assertEqual(curves, {"CPU Fan": {"channel": "fan1", "profile": "Cooler", "shared_with": [],
+                                              "graphs": [{"points": [[40, 40]]}], "offset": None}})
+        sent = {}
+        self.assertEqual(engine.only_changed({"curves": curves, "lists": engine.LISTS}, sent),
+                         {"curves": curves, "lists": engine.LISTS})
+        self.assertEqual(engine.only_changed({"curves": engine.split_curves(fans)[1], "lists": engine.LISTS}, sent), {})
+        fans[0]["profile"] = "Cooler (Silent)"
+        self.assertEqual(list(engine.only_changed({"curves": engine.split_curves(fans)[1]}, sent)), ["curves"])
+
     def test_too_hot_is_the_cpu_for_ten_seconds_or_the_gpu_at_its_limit(self):
         ticks = {}
         for _ in range(engine.CRIT_TICKS - 1):

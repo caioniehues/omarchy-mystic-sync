@@ -79,14 +79,15 @@ Panel {
 
   readonly property var palettes: service ? service.palettes : ({})
   readonly property var paletteNames: Object.keys(palettes)
-  readonly property var builtinPalettes: ["hue", "omarchy", "thermal", "ice-fire", "traffic", "violet"]
-  readonly property var sourceList: ["fans", "cpu-fans", "gpu-curve", "cpu-temp", "gpu-temp", "cpu-load", "gpu-load",
-    "hottest", "busiest", "off"]
-  readonly property var boardRests: ["rainbow-wave", "color-shift", "breathing", "static"]
-  readonly property var gpuRests: ["rainbow", "runway", "color-cycle", "off"]
+  // The engine's lists (engine.py LISTS), empty until it first reports.
+  readonly property var lists: service ? service.lists : ({ sources: [], palettes: [], board_rests: [], gpu_rests: [], max_palettes: 0 })
+  readonly property var builtinPalettes: lists.palettes
+  readonly property var sourceList: lists.sources
+  readonly property var boardRests: lists.board_rests
+  readonly property var gpuRests: lists.gpu_rests
   // Colours that look the same on both fan models (README, "Mixed fan models").
   readonly property var matchedColors: ["#ff0000", "#00ff00", "#0000ff", "#5a00ff", "#b400ff", "#ff00ff"]
-  readonly property int maxCustomPalettes: 12
+  readonly property int maxCustomPalettes: lists.max_palettes
 
   // The wide view: one card per fan instead of the tabs, remembered across restarts (the cooler-control fork's Expand).
   readonly property bool expanded: setting("expanded", false) === true
@@ -431,13 +432,13 @@ Panel {
     cStops = stops.map(function(s) { return [s[0], s[1]] })
     cSpace = pal.space || "oklch"
     cName = (forceDuplicate || builtinPalettes.indexOf(name) >= 0) ? (name + "-2").slice(0, 24) : name
-    if (ui) ui.composeTab.nameField.text = cName
+    if (ui) ui.composeTab.nameInput.text = cName
     cError = ""
     select(-1)
   }
   function syncHexField() {
     if (!ui) return
-    if (cSel >= 0 && cSel < cStops.length && cStops[cSel]) ui.composeTab.hexField.text = cStops[cSel][1]
+    if (cSel >= 0 && cSel < cStops.length && cStops[cSel]) ui.composeTab.hexInput.text = cStops[cSel][1]
   }
   function select(i) {
     cSel = i
@@ -510,7 +511,7 @@ Panel {
 
   onOpenedChanged: {
     if (!opened) { activeTab = "overview"; select(-1); keySheet = false; cursor = null; confirmOpen = false }
-    else if (ui) ui.overviewTab.sparkline.requestPaint()
+    else if (ui) ui.overviewTab.temperatureGraph.requestPaint()
   }
   onActiveTabChanged: {
     if (activeTab === "compose") {
@@ -519,7 +520,7 @@ Panel {
       select(-1)
     }
     if (!ui) return
-    if (activeTab === "overview") ui.overviewTab.sparkline.requestPaint()
+    if (activeTab === "overview") ui.overviewTab.temperatureGraph.requestPaint()
     ui.scrollView.ScrollBar.vertical.position = 0
     // A field clicked on the last tab is hidden now, and would keep the keyboard from the tab keys.
     if (opened) ui.forceActiveFocus()
@@ -554,7 +555,7 @@ Panel {
     target: root.service
     function onHistoryChanged() {
       if (root.opened && root.activeTab === "overview" && root.ui)
-        root.ui.overviewTab.sparkline.requestPaint()
+        root.ui.overviewTab.temperatureGraph.requestPaint()
     }
   }
 
@@ -575,7 +576,8 @@ Panel {
       const s = root.service ? root.service.status : {}
       return JSON.stringify({ enabled: s.enabled, cpu: s.cpu, gpu: s.gpu, cpu_load: s.cpu_load, gpu_load: s.gpu_load,
                               case: s.case, gpu_led: s.gpu_led, lights_off: s.lights_off, health: s.health,
-                              fans: s.fans, gpu_fan: s.gpu_fan, cc: s.cc, roles: s.roles })
+                              fans: root.service ? root.service.fans : [], gpu_fan: s.gpu_fan, cc: s.cc,
+                              roles: root.service ? root.service.roles : {} })
     }
   }
 
@@ -635,7 +637,7 @@ Panel {
     contentWidth: panel.fittedContentWidth(Style.space(root.expanded ? 760 : 360))
     // One frame for every tab, tall enough for all of Overview, so switching tabs doesn't resize the card;
     // Compose and Setup scroll under the tabs.
-    contentHeight: panel.cappedContentHeight(Style.space(680))
+    contentHeight: panel.cappedContentHeight(Style.space(710))
 
     // Built the first time the panel opens; root code reaches it through ui.
     content: PanelKeyCatcher {

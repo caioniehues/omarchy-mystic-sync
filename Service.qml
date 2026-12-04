@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell.Io
 import qs.Commons as Commons
+import "History.js" as History
 
 // The plugin's service: runs engine.py, which turns sources into LED colours and
 // drives the MSI Mystic Light board and Sapphire Nitro Glow GPU LED.
@@ -20,17 +21,24 @@ Item {
   readonly property var hot: status.hot !== undefined ? status.hot : null
   readonly property var cpuLoad: status.cpu_load !== undefined ? status.cpu_load : null
   readonly property var gpuLoad: status.gpu_load !== undefined ? status.gpu_load : null
-  readonly property var fans: status.fans !== undefined ? status.fans : []
+  // Each fan with its curves, which come only when CoolerControl's config changes (engine.py split_curves).
+  readonly property var fans: (status.fans || []).map(function(f) { return Object.assign({}, curves[f.label], f) })
   readonly property var gpuFan: status.gpu_fan ? status.gpu_fan : null
   // CoolerControl through the engine: auth, busy, error, identify, snapshot; and the plan for the last cc_plan.
   readonly property var cc: status.cc ? status.cc : null
   readonly property var ccPlan: status.cc_plan ? status.cc_plan : null
-  // Each fan role's CoolerControl tuning, offset and curve range (engine.py role_settings).
-  readonly property var roles: status.roles ? status.roles : ({})
+  // These come only when they change (engine.py only_changed); each holds until the next. roles: each fan role's
+  // CoolerControl tuning, offset and curve range (engine.py role_settings); curves: what CoolerControl drives each
+  // fan by, by label; lists: what the panel offers, sent once per start (engine.py LISTS).
+  property var roles: ({})
+  property var curves: ({})
+  property var lists: ({ sources: [], effects: [], palettes: [], board_rests: [], gpu_rests: [], max_palettes: 0 })
+  property var palettes: ({})
   function ccSend(msg) { if (engine.running) engine.write(JSON.stringify(msg) + "\n") }
   // Each fan's rpm over the last minute, by label, for the wide view's cards.
   property var rpmHistory: ({})
-  readonly property var history: status.history !== undefined ? status.history : []
+  // CPU and GPU temperatures over 1 min, 10 min and 1 h (History.js), kept across engine restarts.
+  property var history: History.empty()
   readonly property string caseColor: status.case !== undefined ? String(status.case) : ""
   readonly property string gpuColor: status.gpu_led !== undefined ? String(status.gpu_led) : ""
   readonly property real progress: status.x !== undefined ? Number(status.x) : 0
@@ -40,7 +48,6 @@ Item {
   readonly property var ranges: status.ranges !== undefined ? status.ranges : ({})
   // The duty range each fan source runs over (engine.py fan_span): {"fans": [lo, hi], ...}.
   readonly property var spans: status.spans !== undefined ? status.spans : ({})
-  readonly property var headers: status.headers !== undefined ? status.headers : ({})
   readonly property var seen: status.seen !== undefined ? status.seen : ({})
   readonly property string restBoard: status.rest_board !== undefined ? String(status.rest_board) : "rainbow-wave"
   readonly property string restGpu: status.rest_gpu !== undefined ? String(status.rest_gpu) : "rainbow"
@@ -55,9 +62,6 @@ Item {
   readonly property string gpuPalette: status.gpu_palette !== undefined ? String(status.gpu_palette) : ""
   readonly property string effect: status.effect !== undefined ? String(status.effect) : "solid"
   readonly property var health: status.health !== undefined ? status.health : ({})
-  // Updated only when the palette map changes, so the popup's palette picker doesn't rebuild every second.
-  property var palettes: ({})
-  property string _palettesJson: ""
   readonly property var configErrors: status.config_errors !== undefined ? status.config_errors : []
   readonly property string resetError: status.reset_error !== undefined ? String(status.reset_error) : ""
   readonly property bool healthy: {
@@ -150,17 +154,14 @@ Item {
   }
 
   function readStatus(line) {
-    if (line.length > 16384) return
     try {
       const next = JSON.parse(line)
       if (!next || typeof next !== "object") return
-      if (next.palettes !== undefined) {
-        const pj = JSON.stringify(next.palettes)
-        if (pj !== _palettesJson) {
-          _palettesJson = pj
-          palettes = next.palettes
-        }
-      }
+      if (next.palettes !== undefined) palettes = next.palettes
+      if (next.roles !== undefined) roles = next.roles
+      if (next.curves !== undefined) curves = next.curves
+      if (next.lists !== undefined) lists = next.lists
+      history = History.add(history, next.cpu === undefined ? null : next.cpu, next.gpu === undefined ? null : next.gpu)
       status = next
       const h = {}
       for (const f of (next.fans || []).concat(next.gpu_fan ? [next.gpu_fan] : []))

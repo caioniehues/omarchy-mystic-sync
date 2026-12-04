@@ -13,8 +13,8 @@ Column {
   // The bar widget that owns this (Panel.qml): its state, settings, strings and actions.
   required property var widget
   readonly property var strings: widget.tr
-  property alias nameField: nameField   // Panel.qml sets these when a palette loads or a stop is picked
-  property alias hexField: hexField
+  property alias nameInput: nameField   // Panel.qml sets these when a palette loads or a stop is picked
+  property alias hexInput: hexField
   spacing: Style.space(8)
 
   SectionHeader {

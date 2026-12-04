@@ -125,7 +125,7 @@ Times are for the agent doing the work, verification included.
    Built: `HsvSlider` stays inside `ComposeTab.qml`, its one user. The tabs reach the widget through a required
    `widget` property (`widget.tr` for the strings); root code reaches the tree through `ui` (`panel.loadedContent`).
 
-### 6. A smaller status line and longer history (about 2 h)
+### 6. A smaller status line and longer history (about 2 h) — done
 
 1. L2: palettes, roles and each fan's curves are sent only when they change, in the same line, and `Service.qml` keeps
    the last copy. The 16 KB line check in `readStatus` goes. `history` leaves the status line.
@@ -135,6 +135,9 @@ Times are for the agent doing the work, verification included.
    averages), 1 h (1 min averages), each point with its min and max. The TEMPERATURE sparkline gets a 1m · 10m · 1h
    choice and shows the window's min and max. Memory only, as now.
    → verify: status line size before and after (`wc -c` on one line); a Node test for the ring maths; live capture.
+   Built: 5327 bytes a line before (a full minute of history, one custom palette), 1630 after; the first line of a
+   start carries everything once (4924). Measured on lines from `engine.run()` with the LEDs stubbed out. The panel's
+   frame grew 30 px for the window row, so Overview still fits without scrolling.
 
 ### 7. Fan control in the Fans view (about 1.5 h)
 

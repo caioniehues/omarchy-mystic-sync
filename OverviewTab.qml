@@ -6,6 +6,7 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 import "Colour.js" as Colour
+import "History.js" as History
 
 // Overview: temperatures over the last minute, the palette and where each LED sits on it, brightness, the fans.
 Column {
@@ -13,7 +14,11 @@ Column {
   // The bar widget that owns this (Panel.qml): its state, settings, strings and actions.
   required property var widget
   readonly property var strings: widget.tr
-  property alias sparkline: sparkline   // Panel.qml repaints it when the history moves
+  property alias temperatureGraph: sparkline   // Panel.qml repaints it when the history moves
+  // The window TEMPERATURE shows (History.js WINDOWS), kept while the shell runs.
+  property string historyWindow: "1m"
+  readonly property var points: widget.service ? widget.service.history[historyWindow] : []
+  onHistoryWindowChanged: sparkline.requestPaint()
   spacing: Style.space(8)
 
   SectionHeader {
@@ -33,7 +38,7 @@ Column {
     }
   }
 
-  // 60-second dual-line thermal sparkline (CPU + GPU)
+  // CPU and GPU over the chosen window
   Canvas {
     id: sparkline
     width: parent.width
@@ -41,7 +46,7 @@ Column {
     onPaint: {
       var ctx = getContext("2d")
       ctx.clearRect(0, 0, width, height)
-      var hist = tab.widget.service ? tab.widget.service.history : []
+      var hist = tab.points
       // Subtle background + 60°C / 80°C guide lines
       ctx.fillStyle = Qt.rgba(tab.widget.popupText.r, tab.widget.popupText.g, tab.widget.popupText.b, 0.06)
       ctx.fillRect(0, 0, width, height)
@@ -53,7 +58,7 @@ Column {
         ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(width, y); ctx.stroke()
       }
       if (!hist || hist.length < 2) return
-      for (const [idx, col] of [[0, tab.widget.popupText], [1, Commons.Color.warning]]) {
+      for (const [idx, col] of [[0, tab.widget.popupText], [3, Commons.Color.warning]]) {
         ctx.strokeStyle = col
         ctx.lineWidth = 1.6
         ctx.beginPath()
@@ -66,6 +71,47 @@ Column {
           if (!started) { ctx.moveTo(x, y); started = true } else ctx.lineTo(x, y)
         }
         ctx.stroke()
+      }
+    }
+  }
+
+  // The window, and the lowest and highest reading in it, in the colours of the lines.
+  Item {
+    width: parent.width
+    height: windowRow.implicitHeight
+    Row {
+      id: windowRow
+      spacing: Style.space(4)
+      Repeater {
+        model: History.WINDOWS
+        Button {
+          required property string modelData
+          text: tab.strings.t("history." + modelData)
+          bordered: true
+          selected: tab.historyWindow === modelData
+          foreground: tab.widget.popupText
+          fontSize: Style.font.caption
+          horizontalPadding: Style.space(6)
+          verticalPadding: Style.space(2)
+          onClicked: tab.historyWindow = modelData
+        }
+      }
+    }
+    Row {
+      readonly property var span: History.range(tab.points)
+      anchors.right: parent.right
+      anchors.verticalCenter: parent.verticalCenter
+      spacing: Style.space(8)
+      PlainText {
+        visible: parent.span.cpu !== null
+        text: visible ? tab.strings.t("history.cpu").arg(Commons.I18n.formatNumber(Math.round(parent.span.cpu[0])))
+          .arg(Commons.I18n.formatNumber(Math.round(parent.span.cpu[1]))) : ""
+      }
+      PlainText {
+        visible: parent.span.gpu !== null
+        color: Commons.Color.warning
+        text: visible ? tab.strings.t("history.gpu").arg(Commons.I18n.formatNumber(Math.round(parent.span.gpu[0])))
+          .arg(Commons.I18n.formatNumber(Math.round(parent.span.gpu[1]))) : ""
       }
     }
   }

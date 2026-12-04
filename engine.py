@@ -5,11 +5,9 @@ Turns a source (by default the intake fans' duty) into a colour from a palette
 and streams it to the MSI Mystic Light controller, and another source (by
 default the GPU curve's duty at the junction temperature) to the Sapphire Nitro
 Glow GPU LED. Supports OKLCH/HSV/RGB palettes, live Omarchy theme sync, gamma
-brightness + Nitro+ hardware brightness, animated case fan effects, ambient
-auto-dim (Hyprland DPMS, Night Light, fullscreen media), and 60 s thermal
-history. Protocol and hardware notes: NOTES.md and docs/nitro-glow.md.
+brightness + Nitro+ hardware brightness, and going dark with the screens
+(Hyprland DPMS). Protocol and hardware notes: NOTES.md and docs/nitro-glow.md.
 """
-import collections
 import colorsys
 import ctypes
 import fcntl
@@ -117,7 +115,10 @@ DEFAULT_CONFIG = {
     "restBoard": "rainbow-wave",
     "restGpu": "rainbow",
 }
-MAX_PALETTES = 12     # keeps the status line well under Service.qml's 16 KB limit
+MAX_PALETTES = 12     # custom ones: the panel's picker shows them all
+# What the panel offers, sent once per start so it keeps no copies (engine.py is the one list).
+LISTS = {"sources": SOURCES, "effects": EFFECTS, "palettes": BUILTIN_NAMES, "board_rests": tuple(BOARD_RESTS),
+         "gpu_rests": tuple(GPU_RESTS), "max_palettes": MAX_PALETTES}
 PREVIEW_TTL = 3.0     # Service.qml refreshes a preview every second; a stale one is dropped
 SWEEP_DURATION = 4.0  # seconds for a 0 -> 1 -> 0 composer sweep test
 
@@ -930,6 +931,20 @@ def fan_status(fans, chains, temps, counts, held=None):
     return out
 
 
+CURVE_KEYS = ("channel", "profile", "shared_with", "graphs", "offset")
+
+def split_curves(fans):
+    """fan_status's fans without what CoolerControl's config decides, and that part by fan label: it changes only when
+    the config does, so it goes out with the status line only then."""
+    return ([{k: v for k, v in f.items() if k not in CURVE_KEYS} for f in fans],
+            {f["label"]: {k: f[k] for k in CURVE_KEYS} for f in fans})
+
+def only_changed(parts, sent):
+    """The parts that differ from what was sent last ({} when none), now recorded as sent."""
+    out = {k: v for k, v in parts.items() if sent.get(k) != v}
+    sent.update(out)
+    return out
+
 def overheated(s, ticks, gpu_crit):
     """Which of "cpu" and "gpu" is too hot: the CPU at CPU_CRIT or more for CRIT_TICKS calls in a row (ticks carries
     the run between calls), the GPU junction at its critical temperature at once."""
@@ -1646,7 +1661,7 @@ def run(board, gpu_led):
     cfg, config_errors = parse_config({})
     theme_stops = list(DEFAULT_THEME_STOPS)
     palettes_status = palettes_for_status(cfg, theme_stops)
-    history = collections.deque(maxlen=60)
+    sent = {}   # the status line's rarely changing parts, as last sent
     seen, stall_counts, saver_on = {}, {}, False
     s, target, x, gpu_target, gx = None, 0.0, None, 0.0, None
     prev_stat, preview, preview_until, sweep = None, None, 0.0, None
@@ -1725,8 +1740,6 @@ def run(board, gpu_led):
 
         if now >= status_at:
             status_at = now + 1
-            history.append([round(s["cpu"], 1) if s["cpu"] is not None else None,
-                            round(s["gpu"], 1) if s["gpu"] is not None else None])
             temps = [t for t in (s["cpu"], s["gpu"]) if t is not None]
             floors = {labels[fan]: rng[0] for fan in labels if (rng := chain_range(chains.get(fan)))}
             stopped = stalled(s["fans"], stall_counts, STALL_DUTY, floors)
@@ -1734,11 +1747,12 @@ def run(board, gpu_led):
             if overheated(s, hot_ticks, gpu_crit) and held and cc.jobs.empty() and not cc.state["busy"]:
                 for role in cc.state["hold"]:   # too hot to keep a fan off its curve
                     cc.submit("release", role)
+            fans, curves = split_curves([dict(f, stalled=f["label"] in stopped)
+                                         for f in fan_status(s["fans"], chains, {"cpu": s["cpu"], "gpu": s["gpu"]},
+                                                             lag_counts, held)])
             status = {"cpu": s["cpu"], "gpu": s["gpu"], "hot": max(temps) if temps else None,
                       "cpu_load": None if s["cpu_load"] is None else round(s["cpu_load"]), "gpu_load": s["gpu_load"],
-                      "fans": [dict(f, stalled=f["label"] in stopped)
-                               for f in fan_status(s["fans"], chains, {"cpu": s["cpu"], "gpu": s["gpu"]}, lag_counts, held)],
-                      "gpu_fan": s["gpu_fan"], "cc": dict(cc.state, mode=mode), "cc_plan": cc_plan, "roles": roles,
+                      "fans": fans, "gpu_fan": s["gpu_fan"], "cc": dict(cc.state, mode=mode), "cc_plan": cc_plan,
                       "case": hexcolour(rgb), "gpu_led": hexcolour(gpu_rgb),
                       "x": round(x, 3), "gpu_x": round(gx, 3), "enabled": cfg["enabled"],
                       "dark": dark, "screens_off": dpms.dark, "lights_off": cfg["lightsOff"],
@@ -1748,15 +1762,17 @@ def run(board, gpu_led):
                       "spans": {src: rng for src in (*FAN_HEADERS, "gpu-curve") if (rng := fan_span(src, chains))},
                       "rest_board": cfg["restBoard"], "rest_gpu": cfg["restGpu"],
                       "palette": case_pal, "gpu_palette": cfg["gpuPalette"],
-                      "effect": cfg["effect"], "palettes": palettes_status,
-                      "history": list(history), "board_info": board.info,
+                      "effect": cfg["effect"], "board_info": board.info,
                       "config_errors": config_errors, "reset_error": board.reset_error,
                       "health": {"fans": "ok" if s["fans"] else "missing",
                                  "stall": ", ".join(stopped) or "ok",
                                  "coolercontrol": "ok" if cc_ok else "down",
                                  "board": board.state,
                                  "gpu_led": gpu_led.state,
-                                 "curves": "ok" if chains else "missing"}}
+                                 "curves": "ok" if chains else "missing"},
+                      # Only when they change; Service.qml keeps the last of each. lists goes once per start.
+                      **only_changed({"lists": LISTS, "palettes": palettes_status, "roles": roles, "curves": curves},
+                                     sent)}
             try:
                 print(json.dumps(status, separators=(",", ":")), flush=True)
             except BrokenPipeError:
