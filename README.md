@@ -45,7 +45,8 @@ I²C) from one stdlib-only Python script; no OpenRGB server.
   Restore (`r`) puts them back exactly and deletes the copies. Identify (`i`) runs one
   fan flat out for 4 s, then gives it back its curve and the active Mode, also after an
   engine restart (a failed hand-back is retried every minute, and before anything else
-  is written to CoolerControl, so a second Identify can't strand the first fan).
+  is written to CoolerControl, so a second Identify can't strand the first fan; a curve
+  deleted meanwhile is reported instead of retried).
   While a curve is dragged, the LEDs that follow its role preview the colour it would
   light at the current temperatures.
 - The fan view's FAN PRESETS, under the cards, switches CoolerControl's own Silent / Balanced / Performance

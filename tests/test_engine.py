@@ -921,6 +921,23 @@ class CoolerControlClient(unittest.TestCase):
         self.assertEqual(puts, ["/devices/board/settings/fan4/profile", "/devices/board/settings/fan5/manual",
                                 "/devices/board/settings/fan5/profile"])
 
+    def test_a_hand_back_whose_curve_was_deleted_lets_go(self):   # else it would hold up every write for good
+        engine.IDENTIFY_SECONDS = 0
+        self.addCleanup(setattr, engine, "IDENTIFY_SECONDS", 4)
+        os.makedirs(os.path.join(self.dir, "state"))
+        path = os.path.join(self.dir, "state", "identify.json")
+        with open(path, "w") as f:
+            json.dump({"board": "board", "fan": "fan4", "uid": "deleted", "mode": None}, f)
+        self.cc.assigned["fan4"] = "manual 100"
+        self.client.submit("set_token", self.cc.token)
+        self.client.submit("identify", "fan5")
+        self.assertIn("fan4 stays flat out", self.run_jobs()["error"])
+        self.assertEqual((self.cc.assigned["fan4"], self.cc.assigned["fan5"], os.path.exists(path)),
+                         ("manual 100", "exhaust", False))
+        self.client.submit("identify", "fan5")   # the next write runs
+        self.assertEqual(self.run_jobs()["error"], "")
+        self.assertIn(("PUT", "/devices/board/settings/fan5/manual"), [(m, p) for m, p, b in self.cc.requests])
+
 
 class CoolerControlRoles(unittest.TestCase):
     """Presets, per-role tuning and holding a fixed speed, all undone by one Restore."""

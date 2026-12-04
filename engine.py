@@ -901,11 +901,16 @@ class CoolerControl:
 
     def _recover(self):
         """Puts back the curve, and the Mode, of a fan an Identify left flat out (the engine stopped mid-way). A failure
-        keeps identify.json, and the engine tries again every minute and before the next write job."""
+        keeps identify.json, and the engine tries again every minute and before the next write job. A curve deleted
+        meanwhile can never come back: the record goes, so it doesn't hold up every write, and the error says why."""
         if not os.path.exists(self.identify_path):
             return
         with open(self.identify_path) as f:
             held = json.load(f)
+        if held["uid"] not in {p["uid"] for p in self.request("GET", "/profiles")["profiles"]}:
+            os.unlink(self.identify_path)
+            raise CCError(f"{held['fan']} stays flat out: the curve Identify was to give back is gone from CoolerControl;"
+                          " apply one or Restore")
         self.request("PUT", f"/devices/{held['board']}/settings/{held['fan']}/profile", {"profile_uid": held["uid"]})
         self.reactivate(held.get("mode"))
         os.unlink(self.identify_path)

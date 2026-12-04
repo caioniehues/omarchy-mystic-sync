@@ -210,10 +210,12 @@ captures allowed; no CoolerControl writes needed. Test assertions may change for
 
 1. B1: before any job that writes to CoolerControl, the worker runs a pending `recover`. If that fails, the job
    fails with the same error and the record stays for the 60 s retry.
-   → verify: fake-server tests where fan4's hand-back is pending and fan5 is identified, then a preset is
-   switched: fan4 gets its curve back first both times.
+   → verify: fake-server tests where fan4's hand-back is pending and fan5 is identified, then a game Mode is
+   switched to: fan4 gets its curve back first both times.
    Built: the check runs only while `identify.json` exists, so a job never calls `_recover` for nothing (an existing
    test stubs `_recover` to raise, and its next job must still run). Both new tests fail on the old engine.
+   A hand-back whose curve was deleted in CoolerControl meanwhile would now hold up every write, Restore too, so
+   `_recover` drops that record and says the fan stays flat out (test: the next write runs).
 
 ### 13. Deleting a palette cleans up after it (about 15 min) — done
 
