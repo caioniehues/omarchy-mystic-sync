@@ -24,12 +24,21 @@ import socket
 import subprocess
 import sys
 import time
+import queue
+import threading
 import tomllib
+import urllib.error
+import urllib.request
+import uuid
 
 SYS = "/sys"
 DEV = "/dev"
 PROC = "/proc"
 COOLERCONTROL_CONFIG = "/etc/coolercontrol/config.toml"
+COOLERCONTROL_API = "http://127.0.0.1:11987"
+CC_TOKEN = os.path.expanduser("~/.config/caio.thermal-rgb/coolercontrol-token")  # outside the plugin folder
+CC_STATE = os.path.expanduser("~/.local/state/caio.thermal-rgb")
+IDENTIFY_SECONDS = 4  # how long Identify runs a fan flat out
 TAU_RISE = 0.07  # seconds for the colour to cover 63 % of a rise: heat shows at once (mystic-sync's 0.5 a tick at 20 Hz)
 TAU_FALL = 1.0   # ... and of a fall: cooling drifts (mystic-sync's 0.05 a tick)
 FPS = 30      # frame rate while the colour or effect is moving
@@ -258,6 +267,228 @@ def load_chains(cpu_model, path=COOLERCONTROL_CONFIG):
         return {}
 
 
+def plan_edit(profiles, assigned, fan, graphs, offset, label, new_uid):
+    """The CoolerControl writes that give one header new curves: [("put" | "post", profile) ..., ("assign", fan, uid)].
+    graphs are the header's curves in resolve_chains order, offset its overlay's (duty, offset) points or None. A
+    profile that changes is edited in place when no other header reaches it, else copied for this one, members first;
+    a Mix or Overlay is copied too when a member it holds was. Raises ValueError for points CoolerControl would refuse."""
+    def reach(uid, depth=0):
+        p = profiles.get(uid, {})
+        below = p.get("member_profile_uids", []) if depth < 4 else []
+        return {uid}.union(*(reach(m, depth + 1) for m in below))
+    users = {}
+    for f, uid in assigned.items():
+        for u in reach(uid):
+            users.setdefault(u, set()).add(f)
+    for points in graphs:
+        if (len(points) < 2 or any(not 0 <= d <= 100 or not 0 <= t <= 150 for t, d in points)
+                or any(b[0] <= a[0] for a, b in zip(points, points[1:]))):
+            raise ValueError("a curve needs 2 or more points, rising in temperature, at 0-100 %")
+    if offset is not None and (not offset or any(not 0 <= d <= 100 or not -100 <= o <= 100 for d, o in offset)):
+        raise ValueError("an offset is 0-100 % against -100 to 100 points")
+    unplaced, ops = list(graphs), []
+
+    def rebuild(uid, depth=0):
+        p = profiles[uid]
+        if p.get("p_type") == "Graph":
+            if not unplaced:
+                raise ValueError("more curves under this header than were sent")
+            points = [[float(t), int(round(d))] for t, d in unplaced.pop(0)]
+            changed = points != [[float(t), int(d)] for t, d in p["speed_profile"]]
+            new = dict(p, speed_profile=points, temp_min=min(points[0][0], p.get("temp_min", points[0][0])),
+                       temp_max=max(points[-1][0], p.get("temp_max", points[-1][0])))
+        elif p.get("p_type") in ("Mix", "Overlay") and depth < 4:
+            members = [rebuild(m, depth + 1) for m in p["member_profile_uids"]]
+            new = dict(p, member_profile_uids=members)
+            if depth == 0 and p["p_type"] == "Overlay" and offset is not None:
+                new["offset_profile"] = [[int(round(d)), int(round(o))] for d, o in offset]
+            changed = new != p
+        else:
+            return uid
+        if not changed:
+            return uid
+        if users.get(uid, set()) <= {fan}:
+            ops.append(("put", new))
+            return uid
+        new.update(uid=new_uid(), name=f"{p['name']} · {label}")
+        ops.append(("post", new))
+        return new["uid"]
+
+    top = rebuild(assigned[fan])
+    if unplaced:
+        raise ValueError("fewer curves under this header than were sent")
+    if top != assigned[fan]:
+        ops.append(("assign", fan, top))
+    return ops
+
+
+class CCError(Exception):
+    pass
+
+
+class CoolerControl:
+    """CoolerControl's API with a write-access token, one request at a time on a worker thread, so the LED loop never
+    waits on it. state is what the status line reports: auth (none | ok | invalid | read-only | throttled | down), busy,
+    the last error word for word, whether a snapshot to restore exists, and the fan being identified.
+    The first edit saves every profile and header assignment to cc-snapshot.json, and the profiles it creates are
+    added there, so restore puts back exactly what was there and deletes only what this plugin made."""
+
+    def __init__(self, api=COOLERCONTROL_API, token_path=CC_TOKEN, state_dir=CC_STATE, start=True):
+        self.api, self.token_path = api, token_path
+        self.snapshot_path = os.path.join(state_dir, "cc-snapshot.json")
+        self.identify_path = os.path.join(state_dir, "identify.json")
+        self.state = {"auth": "none", "busy": False, "error": "", "identify": "",
+                      "snapshot": os.path.exists(self.snapshot_path)}
+        self.jobs = queue.Queue()
+        if start:
+            threading.Thread(target=self.work, daemon=True).start()
+
+    def submit(self, job, *args):
+        self.jobs.put((job, args))
+
+    def work(self):
+        while True:
+            self.work_one()
+
+    def work_one(self):
+        job, args = self.jobs.get()
+        self.state = dict(self.state, busy=True, error="")
+        try:
+            getattr(self, "_" + job)(*args)
+        except (CCError, ValueError, TypeError, KeyError, OSError) as e:
+            self.state = dict(self.state, error=str(e)[:200])
+        finally:
+            self.state = dict(self.state, busy=False, snapshot=os.path.exists(self.snapshot_path))
+
+    def _set_auth(self, auth):
+        self.state = dict(self.state, auth=auth)
+
+    def request(self, method, path, body=None):
+        try:
+            fd = os.open(self.token_path, os.O_RDONLY | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            self._set_auth("none")
+            raise CCError("no CoolerControl token yet: add one in Setup") from None
+        with os.fdopen(fd) as f:
+            token = f.read().strip()
+        req = urllib.request.Request(self.api + path, method=method,
+                                     data=None if body is None else json.dumps(body).encode(),
+                                     headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                raw = r.read()
+        except urllib.error.HTTPError as e:
+            with e:
+                said = e.read().decode(errors="replace")[:200]
+            try:
+                said = json.loads(said).get("error", said)
+            except (ValueError, AttributeError):
+                pass
+            self._set_auth({401: "invalid", 403: "read-only", 429: "throttled"}.get(e.code, self.state["auth"]))
+            raise CCError(f"CoolerControl {method} {path}: {e.code} {said}") from None
+        except (urllib.error.URLError, OSError) as e:
+            self._set_auth("down")
+            raise CCError(f"CoolerControl is not answering: {e}") from None
+        self._set_auth("ok")
+        return json.loads(raw) if raw else None
+
+    def _check(self):
+        if os.path.lexists(self.token_path):
+            self.request("GET", "/profiles")
+        else:
+            self._set_auth("none")
+
+    def _set_token(self, token):
+        if not isinstance(token, str) or not re.fullmatch(r"cc_[0-9a-fA-F]{32}", token.strip()):
+            raise ValueError("that is not a CoolerControl access token (cc_ and 32 hex digits)")
+        folder = os.path.dirname(self.token_path)
+        if os.path.islink(folder):
+            raise CCError(f"refusing to write the token: {folder} is a symlink")
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        try:
+            fd = os.open(self.token_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        except OSError as e:
+            raise CCError(f"refusing to write the token: {self.token_path} is a symlink ({e.strerror})") from None
+        with os.fdopen(fd, "w") as f:
+            os.fchmod(f.fileno(), 0o600)
+            f.write(token.strip())
+        self._check()
+
+    def board(self):
+        """(board uid, {header: profile uid}) as CoolerControl has them now."""
+        uid = next(d["uid"] for d in self.request("GET", "/devices")["devices"] if d["name"] == "nct6687")
+        settings = self.request("GET", f"/devices/{uid}/settings")["settings"]
+        return uid, {s["channel_name"]: s["profile_uid"] for s in settings if "profile_uid" in s}
+
+    def save(self, path, data):
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        with open(path + ".tmp", "w") as f:
+            json.dump(data, f)
+        os.replace(path + ".tmp", path)
+
+    def _apply(self, fan, graphs, offset, label):
+        board, assigned = self.board()
+        profiles = {p["uid"]: p for p in self.request("GET", "/profiles")["profiles"]}
+        ops = plan_edit(profiles, assigned, fan, graphs, offset, label, lambda: str(uuid.uuid4()))
+        fresh = not os.path.exists(self.snapshot_path)
+        if fresh and ops:
+            self.save(self.snapshot_path, {"profiles": list(profiles.values()), "assigned": assigned, "created": []})
+        try:
+            for i, op in enumerate(ops):
+                if op[0] == "assign":
+                    self.request("PUT", f"/devices/{board}/settings/{op[1]}/profile", {"profile_uid": op[2]})
+                    continue
+                self.request("POST" if op[0] == "post" else "PUT", "/profiles", op[1])
+                if op[0] == "post":
+                    with open(self.snapshot_path) as f:
+                        snap = json.load(f)
+                    self.save(self.snapshot_path, dict(snap, created=snap["created"] + [op[1]["uid"]]))
+        except CCError:
+            if fresh and i == 0:   # nothing changed: there is nothing to restore
+                os.unlink(self.snapshot_path)
+            raise
+
+    def _restore(self):
+        with open(self.snapshot_path) as f:
+            snap = json.load(f)
+        board, assigned = self.board()
+        now = {p["uid"]: p for p in self.request("GET", "/profiles")["profiles"]}
+        for p in snap["profiles"]:
+            if p["uid"] in now and now[p["uid"]] != p:
+                self.request("PUT", "/profiles", p)
+        for fan, uid in snap["assigned"].items():
+            if assigned.get(fan) != uid:
+                self.request("PUT", f"/devices/{board}/settings/{fan}/profile", {"profile_uid": uid})
+        for uid in reversed(snap["created"]):   # a copied Mix before the copied parts it holds
+            if uid in now:
+                self.request("DELETE", f"/profiles/{uid}")
+        os.unlink(self.snapshot_path)
+
+    def _identify(self, fan):
+        if not re.fullmatch(r"fan[1-6]", str(fan)):
+            raise ValueError("unknown fan header")
+        board, assigned = self.board()
+        self.save(self.identify_path, {"board": board, "fan": fan, "uid": assigned[fan]})
+        try:
+            self.request("PUT", f"/devices/{board}/settings/{fan}/manual", {"speed_fixed": 100})
+        except CCError:
+            os.unlink(self.identify_path)
+            raise
+        self.state = dict(self.state, identify=fan)
+        time.sleep(IDENTIFY_SECONDS)
+        self.state = dict(self.state, identify="")
+        self._recover()
+
+    def _recover(self):
+        """Puts back the curve of a fan an Identify left flat out (the engine stopped mid-way)."""
+        if not os.path.exists(self.identify_path):
+            return
+        with open(self.identify_path) as f:
+            held = json.load(f)
+        self.request("PUT", f"/devices/{held['board']}/settings/{held['fan']}/profile", {"profile_uid": held["uid"]})
+        os.unlink(self.identify_path)
+
+
 def chain_duty(chain, temps):
     """The duty a chain asks for at temps ({"cpu": °C, "gpu": °C}): each curve at its sensor, mixed, then offset. None
     when a curve reads a sensor the engine doesn't read, or the parts mix other than by Max (no header does yet)."""
@@ -280,7 +511,7 @@ def fan_status(fans, chains, temps, counts):
         target = chain_duty(chain, temps) if chain else None
         off = target is not None and f["duty"] is not None and abs(f["duty"] - target) > LAG_POINTS
         counts[f["label"]] = counts.get(f["label"], 0) + 1 if off else 0
-        out.append(dict(f, profile=chain["profile"] if chain else "", target=None if target is None else round(target),
+        out.append(dict(f, channel=f"fan{i}", profile=chain["profile"] if chain else "", target=None if target is None else round(target),
                         lagging=counts[f["label"]] >= LAG_TICKS,
                         shared_with=[labels.get(o, o) for o in chain["shared_with"]] if chain else [],
                         graphs=chain["graphs"] if chain else [], offset=chain["offset"] if chain else None))
@@ -1085,6 +1316,9 @@ def run(board, gpu_led):
                       if line.startswith("model name")), None)
     config_mtime, floor, gpu_curve, curves_ok = refresh_curves(object(), DEFAULT_FLOOR, DEFAULT_GPU_CURVE, False)
     chains, chains_mtime, lag_counts = {}, object(), {}
+    cc, cc_at = CoolerControl(), 0.0
+    cc.submit("recover")   # an Identify the last engine left running flat out
+    labels = {}
     cfg, config_errors = parse_config({})
     theme_stops = list(DEFAULT_THEME_STOPS)
     palettes_status = palettes_for_status(cfg, theme_stops)
@@ -1108,12 +1342,17 @@ def run(board, gpu_led):
         if now >= night_at:
             night_on, night_at = (night_light_active() if cfg["nightDim"] else False), now + 5
             saver_on = screensaver_active()
+        if now >= cc_at:   # at start, then again while CoolerControl is down or throttling; a refused token waits
+            if cc_at == 0.0 or cc.state["auth"] in ("down", "throttled"):
+                cc.submit("check")
+            cc_at = now + 60
         if now >= status_at:
             config_mtime, floor, gpu_curve, curves_ok = refresh_curves(config_mtime, floor, gpu_curve, curves_ok)
             if chains_mtime != config_mtime:
                 chains, chains_mtime = load_chains(cpu_model), config_mtime
         if now >= sense_at:
             s, sense_at = sensors(), now + SENSE
+            labels = {f"fan{i}": f["label"] for i, f in enumerate(s["fans"], 1)}
             s["cpu_load"], prev_stat = cpu_load(prev_stat, s["cpu_stat"]), s["cpu_stat"]
             seen = widen(seen, s)
             target = v if (v := source_level(cfg["caseSource"], s, floor, gpu_curve, cfg["ranges"])) is not None else target
@@ -1179,7 +1418,7 @@ def run(board, gpu_led):
                       "cpu_load": None if s["cpu_load"] is None else round(s["cpu_load"]), "gpu_load": s["gpu_load"],
                       "fans": [dict(f, stalled=f["label"] in stopped)
                                for f in fan_status(s["fans"], chains, {"cpu": s["cpu"], "gpu": s["gpu"]}, lag_counts)],
-                      "gpu_fan": s["gpu_fan"],
+                      "gpu_fan": s["gpu_fan"], "cc": cc.state,
                       "case": hexcolour(rgb), "gpu_led": hexcolour(gpu_rgb),
                       "x": round(x, 3), "gpu_x": round(gx, 3), "enabled": cfg["enabled"],
                       "dark": dark, "screens_off": dpms.dark, "lights_off": cfg["lightsOff"],
@@ -1247,6 +1486,15 @@ def run(board, gpu_led):
                         r"#[0-9a-fA-F]{6}", colour_)
                     preview = (msg["led"], parse_hex(colour_)) if ok else None
                     preview_until = time.monotonic() + PREVIEW_TTL
+                elif cmd == "cc_token":
+                    cc.submit("set_token", msg.get("token"))
+                elif cmd in ("cc_apply", "cc_identify") and msg.get("fan") in labels:
+                    if cmd == "cc_apply":
+                        cc.submit("apply", msg["fan"], msg.get("graphs"), msg.get("offset"), labels[msg["fan"]])
+                    else:
+                        cc.submit("identify", msg["fan"])
+                elif cmd == "cc_restore":
+                    cc.submit("restore")
                 elif cmd == "sweep":
                     parsed = _parse_stops(msg.get("stops"))
                     sp = msg.get("space", "oklch")

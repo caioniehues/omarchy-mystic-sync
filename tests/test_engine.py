@@ -1,4 +1,5 @@
 import json
+import http.server
 import os
 import shutil
 import socket
@@ -148,7 +149,7 @@ class Config(unittest.TestCase):
         fans = [{"label": f"F{i}", "rpm": 900, "duty": 40} for i in range(1, 7)]
         for _ in range(9):
             out = engine.fan_status(fans, chains, {"cpu": 56.0, "gpu": 40.0}, counts)
-        self.assertEqual(out[2], dict(fans[2], profile="Intake", target=70, lagging=False, shared_with=[],
+        self.assertEqual(out[2], dict(fans[2], channel="fan3", profile="Intake", target=70, lagging=False, shared_with=[],
                                       graphs=chains["fan3"]["graphs"], offset=None))
         out = engine.fan_status(fans, chains, {"cpu": 56.0, "gpu": 40.0}, counts)
         self.assertEqual([f["lagging"] for f in out], [True, True, True, True, True, True])
@@ -423,6 +424,205 @@ class ConfigCommand(unittest.TestCase):
         os.unlink(path)
         mtime3, floor3, _, ok3 = engine.refresh_curves(mtime2, floor2, curve, ok2, path)
         self.assertEqual((mtime3, floor3, ok3), (None, engine.DEFAULT_FLOOR, False))
+
+
+class EditPlan(unittest.TestCase):
+    """plan_edit: what an edit to one fan's curves writes to CoolerControl."""
+    def setUp(self):
+        with open(Config().write(cc_config([[40.0, 40], [72.0, 100]], [[40.0, 40], [72.0, 100]])), "rb") as f:
+            cfg = engine.tomllib.load(f)
+        os.unlink(f.name)
+        self.profiles = {p["uid"]: p for p in cfg["profiles"]}
+        self.assigned = {fan: s["profile_uid"] for fan, s in cfg["device-settings"]["board"].items()}
+        self.uids = iter(f"new{i}" for i in range(10))
+
+    def plan(self, fan, graphs, offset=None):
+        return engine.plan_edit(self.profiles, self.assigned, fan, graphs, offset, "Fan", lambda: next(self.uids))
+
+    def test_a_shared_curve_is_copied_for_the_edited_fan(self):
+        ops = self.plan("fan1", [[(30.0, 35), (65.0, 100)]])
+        self.assertEqual([op[0] for op in ops], ["post", "assign"])
+        self.assertEqual((ops[0][1]["uid"], ops[0][1]["name"], ops[0][1]["speed_profile"]),
+                         ("new0", "Cooler · Fan", [[30.0, 35], [65.0, 100]]))
+        self.assertEqual(ops[0][1]["temp_source"], self.profiles["cooler"]["temp_source"])
+        self.assertEqual(ops[1], ("assign", "fan1", "new0"))
+
+    def test_intake_copies_its_mix_and_the_changed_part_only(self):  # the exhaust fans reach Intake through Exhaust
+        ops = self.plan("fan3", [[(40.0, 40), (72.0, 100)], [(45.0, 40), (72.0, 100)]])
+        self.assertEqual([(op[0], op[1]["uid"] if op[0] != "assign" else op[2]) for op in ops],
+                         [("post", "new0"), ("post", "new1"), ("assign", "new1")])
+        self.assertEqual(ops[1][1]["member_profile_uids"], ["case_cpu", "new0"])  # the CPU part is shared, unchanged
+
+    def test_an_offset_edit_copies_the_overlay_and_keeps_following_intake(self):
+        ops = self.plan("fan6", [[(40.0, 40), (72.0, 100)]] * 2, [(50.0, -10.0)])
+        self.assertEqual([op[0] for op in ops], ["post", "assign"])
+        self.assertEqual((ops[0][1]["member_profile_uids"], ops[0][1]["offset_profile"]), (["intake"], [[50, -10]]))
+
+    def test_a_curve_only_this_fan_uses_is_edited_in_place(self):
+        self.assigned["fan2"] = "0"
+        ops = self.plan("fan1", [[(30.0, 35), (70.0, 100)]])
+        self.assertEqual([(op[0], op[1]["uid"]) for op in ops], [("put", "cooler")])
+        self.assertEqual((ops[0][1]["temp_min"], ops[0][1]["temp_max"]), (30.0, 70.0))  # spans the points
+
+    def test_no_change_writes_nothing(self):
+        self.assertEqual(self.plan("fan1", [[(30.0, 40), (65.0, 100)]]), [])
+
+    def test_bad_points_are_refused(self):
+        for graphs in ([], [[(30.0, 40)]], [[(50.0, 40), (40.0, 100)]], [[(30.0, 40), (65.0, 120)]],
+                       [[(30.0, 40), (65.0, 100)], [(30.0, 40), (65.0, 100)]]):
+            with self.assertRaises(ValueError):
+                self.plan("fan1", graphs)
+        with self.assertRaises(ValueError):
+            self.plan("fan6", [[(40.0, 40), (72.0, 100)]] * 2, [(50.0, -150.0)])
+
+
+class FakeCoolerControl(http.server.BaseHTTPRequestHandler):
+    """Answers like coolercontrold for the routes the engine uses, and records every request."""
+    def log_message(self, *args):
+        pass
+
+    def answer(self):
+        cc = self.server.cc
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or "null")
+        cc.requests.append((self.command, self.path, body))
+        if self.headers.get("Authorization") != "Bearer " + cc.token:
+            return self.reply(401, {"error": "Invalid Credentials"})
+        if self.command != "GET" and cc.read_only:
+            return self.reply(403, {"error": "Insufficient scope"})
+        board = "/devices/board/settings"
+        if (self.command, self.path) == ("GET", "/profiles"):
+            return self.reply(200, {"profiles": list(cc.profiles.values())})
+        if (self.command, self.path) == ("GET", "/devices"):
+            return self.reply(200, {"devices": [{"uid": "gpu", "name": "amdgpu"}, {"uid": "board", "name": "nct6687"}]})
+        if (self.command, self.path) == ("GET", board):
+            return self.reply(200, {"settings": [{"channel_name": f, "profile_uid": u} for f, u in cc.assigned.items()]})
+        if self.path == "/profiles" and self.command in ("POST", "PUT"):
+            cc.profiles[body["uid"]] = body
+            return self.reply(200, None)
+        if self.command == "DELETE" and self.path.startswith("/profiles/"):
+            del cc.profiles[self.path.rsplit("/", 1)[1]]
+            return self.reply(200, None)
+        if self.command == "PUT" and self.path.startswith(board + "/"):
+            fan, what = self.path[len(board) + 1:].split("/")
+            cc.assigned[fan] = body["profile_uid"] if what == "profile" else f"manual {body['speed_fixed']}"
+            return self.reply(200, None)
+        self.reply(404, {"error": "no route"})
+
+    do_GET = do_POST = do_PUT = do_DELETE = answer
+
+    def reply(self, code, data):
+        raw = b"" if data is None else json.dumps(data).encode()
+        self.send_response(code)
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+
+class CoolerControlClient(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+        server = http.server.HTTPServer(("127.0.0.1", 0), FakeCoolerControl)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with open(Config().write(cc_config([[40.0, 40], [72.0, 100]], [[40.0, 40], [72.0, 100]])), "rb") as f:
+            cfg = engine.tomllib.load(f)
+        os.unlink(f.name)
+        server.cc = self.cc = type("CC", (), {})()
+        self.cc.requests, self.cc.token, self.cc.read_only = [], "cc_" + "a" * 32, False
+        self.cc.profiles = {p["uid"]: p for p in cfg["profiles"]}
+        self.cc.assigned = {fan: s["profile_uid"] for fan, s in cfg["device-settings"]["board"].items()}
+        self.original = (json.loads(json.dumps(self.cc.profiles)), dict(self.cc.assigned))
+        self.token = os.path.join(self.dir, "config", "coolercontrol-token")
+        self.client = engine.CoolerControl(f"http://127.0.0.1:{server.server_port}", self.token,
+                                           os.path.join(self.dir, "state"), start=False)
+
+    def run_jobs(self):
+        while not self.client.jobs.empty():
+            self.client.work_one()
+        return self.client.state
+
+    def test_token_is_saved_private_then_checked(self):
+        self.client.submit("set_token", self.cc.token)
+        self.assertEqual(self.run_jobs()["auth"], "ok")
+        self.assertEqual(os.stat(self.token).st_mode & 0o777, 0o600)
+        with open(self.token) as f:
+            self.assertEqual(f.read(), self.cc.token)
+        self.client.submit("set_token", "not a token")
+        self.assertEqual(self.run_jobs()["error"], "that is not a CoolerControl access token (cc_ and 32 hex digits)")
+
+    def test_token_file_behind_a_symlink_is_refused(self):
+        os.makedirs(os.path.dirname(self.token))
+        os.symlink(os.path.join(self.dir, "elsewhere"), self.token)
+        self.client.submit("set_token", self.cc.token)
+        self.assertIn("symlink", self.run_jobs()["error"])
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "elsewhere")))
+
+    def test_auth_states(self):
+        self.client.submit("check")
+        self.assertEqual(self.run_jobs()["auth"], "none")  # no token file: nothing is sent
+        self.assertEqual(self.cc.requests, [])
+        os.makedirs(os.path.dirname(self.token))
+        with open(self.token, "w") as f:
+            f.write("cc_" + "b" * 32)
+        self.client.submit("check")
+        self.assertEqual(self.run_jobs()["auth"], "invalid")
+
+    def apply_then_restore(self, fan, graphs, offset=None):
+        self.client.submit("set_token", self.cc.token)
+        self.client.submit("apply", fan, graphs, offset, "Fan")
+        state = self.run_jobs()
+        self.assertEqual((state["error"], state["snapshot"]), ("", True))
+        return state
+
+    def test_apply_copies_a_shared_curve_and_restore_undoes_it_exactly(self):
+        self.apply_then_restore("fan1", [[(30.0, 35), (65.0, 100)]])
+        copy = self.cc.assigned["fan1"]
+        self.assertEqual((self.cc.profiles[copy]["speed_profile"], self.cc.assigned["fan2"]), ([[30.0, 35], [65.0, 100]], "cooler"))
+        self.client.submit("apply", "fan1", [[(30.0, 30), (65.0, 100)]], None, "Fan")  # the copy is fan1's own now
+        self.assertEqual(self.run_jobs()["error"], "")
+        self.assertEqual((self.cc.assigned["fan1"], self.cc.profiles[copy]["speed_profile"][0]), (copy, [30.0, 30]))
+        self.client.submit("restore")
+        self.assertEqual(self.run_jobs()["snapshot"], False)
+        self.assertEqual((self.cc.profiles, self.cc.assigned), self.original)
+
+    def test_restore_puts_an_in_place_edit_back(self):
+        self.cc.assigned["fan2"] = "0"
+        self.original = (self.original[0], dict(self.cc.assigned))
+        self.apply_then_restore("fan1", [[(30.0, 35), (70.0, 100)]])
+        self.assertEqual(self.cc.profiles["cooler"]["speed_profile"], [[30.0, 35], [70.0, 100]])
+        self.client.submit("restore")
+        self.run_jobs()
+        self.assertEqual((self.cc.profiles, self.cc.assigned), self.original)
+
+    def test_a_read_only_token_is_reported_and_nothing_changes(self):
+        self.cc.read_only = True
+        self.client.submit("set_token", self.cc.token)
+        self.client.submit("apply", "fan1", [[(30.0, 35), (65.0, 100)]], None, "Fan")
+        state = self.run_jobs()
+        self.assertEqual((state["auth"], self.cc.profiles, self.cc.assigned), ("read-only", *self.original))
+
+    def test_identify_runs_the_fan_flat_out_then_puts_its_curve_back(self):
+        engine.IDENTIFY_SECONDS = 0
+        self.addCleanup(setattr, engine, "IDENTIFY_SECONDS", 4)
+        self.client.submit("set_token", self.cc.token)
+        self.client.submit("identify", "fan6")
+        self.assertEqual(self.run_jobs()["identify"], "")
+        puts = [(p, b) for m, p, b in self.cc.requests if m == "PUT"]
+        self.assertEqual(puts, [("/devices/board/settings/fan6/manual", {"speed_fixed": 100}),
+                                ("/devices/board/settings/fan6/profile", {"profile_uid": "exhaust"})])
+
+    def test_an_identify_cut_short_is_finished_on_the_next_start(self):
+        os.makedirs(os.path.join(self.dir, "state"))
+        with open(os.path.join(self.dir, "state", "identify.json"), "w") as f:
+            json.dump({"board": "board", "fan": "fan6", "uid": "exhaust"}, f)
+        self.cc.assigned["fan6"] = "manual 100"
+        self.client.submit("set_token", self.cc.token)
+        self.client.submit("recover")
+        self.run_jobs()
+        self.assertEqual(self.cc.assigned["fan6"], "exhaust")
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "state", "identify.json")))
 
 
 class Outputs(unittest.TestCase):
