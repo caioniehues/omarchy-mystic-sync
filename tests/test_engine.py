@@ -222,7 +222,10 @@ class Config(unittest.TestCase):
         put(root, "modes.json", json.dumps({"current_active_mode": "m1", "modes": [{"uid": "m1", "name": "Quiet", "all_device_settings": {
             "board": {"fan1": {"profile_uid": "cooler"}, "fan6": {"profile_uid": "gone"}}}}]}))
         put(root, "calibrations.json", json.dumps({"calibrations": [
-            {"device_uid": "board", "channel_name": "fan3", "calibration": FAN3_CALIBRATION}]}))
+            {"device_uid": "board", "channel_name": "fan3", "calibration": FAN3_CALIBRATION},
+            {"device_uid": "board", "channel_name": "fan4", "calibration": dict(FAN3_CALIBRATION, curve_kind="Stepped", rpm_max=0)},
+            {"device_uid": "board", "channel_name": "fan1", "calibration": None},
+            {"device_uid": "gpu", "channel_name": "fan1", "calibration": FAN3_CALIBRATION}]}))
         put(root, "state/cc-snapshot.json", json.dumps({"profiles": [{"uid": "old", "name": "Old"}], "assigned": {"fan1": "old"},
                                                      "mode": "m1", "created": {"profiles": ["a", "b"], "modes": []}}))
         put(root, "state/hold.json", json.dumps({"cpu": {"duty": 60}}))
@@ -231,10 +234,14 @@ class Config(unittest.TestCase):
         self.assertEqual(state["presets"]["fan3"], {"role": "intake", "fans": ["fan3"], "preset": ""})
         self.assertEqual(state["tuning"]["cpu"]["profile"], "Cooler")
         self.assertEqual(state["modes"], [{"name": "Quiet", "active": True, "headers": {"fan1": "Cooler", "fan6": "gone"}}])
-        self.assertEqual(state["calibrations"], {"fan3": {"rpm_max": 1951, "min_stable_duty": None, "timestamp": None}})
+        self.assertEqual(state["calibrations"], {   # a Stepped one too: CoolerControl found no fan there
+            "fan3": {"curve_kind": "Smooth", "rpm_max": 1951, "min_stable_duty": None, "timestamp": None},
+            "fan4": {"curve_kind": "Stepped", "rpm_max": 0, "min_stable_duty": None, "timestamp": None}})
         self.assertEqual(state["restore"], {"headers": {"fan1": "Old"}, "mode": "Quiet", "taken": None,
                                             "deletes": {"profiles": 2, "modes": 0}})
         self.assertEqual(state["held"], {"cpu": {"duty": 60}})
+        put(root, "modes.json", json.dumps({"modes": []}))   # the snapshot's Mode is gone: Restore skips it
+        self.assertIsNone(engine.cc_state("Test CPU", *paths)["restore"]["mode"])
 
 
 class Discovery(unittest.TestCase):

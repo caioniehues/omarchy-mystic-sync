@@ -484,7 +484,8 @@ def cc_state(cpu_model, config=COOLERCONTROL_CONFIG, modes=COOLERCONTROL_MODES, 
              state_dir=CC_STATE):
     """CoolerControl's state as the engine reads it, for `engine.py --cc-state` (read-only, from the world-readable
     files, no token): what drives each header, the FAN PRESETS rows, each role's tuning, every Mode with the headers it
-    sets, the calibrations, and what Restore and Release put back. A part that can't be read is empty."""
+    sets, every calibration of the board's headers (Stepped: no fan found), and what Restore and Release put back. A
+    missing file, or one that is not valid TOML or JSON, gives an empty part."""
     def load(path, reader):
         try:
             with open(path, "rb") as f:
@@ -492,7 +493,7 @@ def cc_state(cpu_model, config=COOLERCONTROL_CONFIG, modes=COOLERCONTROL_MODES, 
         except (OSError, ValueError):   # TOMLDecodeError and JSONDecodeError are ValueErrors
             return {}
     chains, tuning = load_cc(cpu_model, config)
-    cfg, data = load(config, tomllib.load), load(modes, json.load)
+    cfg, data, cals = load(config, tomllib.load), load(modes, json.load), load(calibrations, json.load)
     snap, held = load(os.path.join(state_dir, "cc-snapshot.json"), json.load), load(os.path.join(state_dir, "hold.json"), json.load)
     board = next((uid for uid, name in cfg.get("devices", {}).items() if name == "nct6687"), None)
     names = {p.get("uid"): p.get("name", "") for p in cfg.get("profiles", [])}
@@ -505,12 +506,14 @@ def cc_state(cpu_model, config=COOLERCONTROL_CONFIG, modes=COOLERCONTROL_MODES, 
                        "headers": {fan: names.get(s.get("profile_uid"), s.get("profile_uid"))
                                    for fan, s in m.get("all_device_settings", {}).get(board, {}).items()}}
                       for m in data.get("modes", [])],
-            "calibrations": {fan: {k: c.get(k) for k in ("rpm_max", "min_stable_duty", "timestamp")}
-                             for fan, c in load_calibrations(config, calibrations).items()},
+            "calibrations": {e.get("channel_name"): {k: e["calibration"].get(k) for k in ("curve_kind", "rpm_max", "min_stable_duty", "timestamp")}
+                             for e in cals.get("calibrations", []) if e.get("device_uid") == board and e.get("calibration")},
             "restore": snap and {"headers": {fan: snap_names.get(uid, uid) for fan, uid in snap.get("assigned", {}).items()},
-                                 "mode": mode_names.get(snap.get("mode"), snap.get("mode")), "taken": snap.get("taken"),
+                                 "mode": mode_names.get(snap.get("mode")),   # None: none, or gone (Restore skips it)
+                                 "taken": snap.get("taken"),
                                  "deletes": {kind: len(uids) for kind, uids in snap.get("created", {}).items()}},
             "held": held}
+
 def game_job(gaming, started, idle_for, mode):
     """What game mode does now: "start" while a game window is open, a Mode is chosen and it hasn't started; "end" once
     it has and no game window was open for GAME_LINGER s; else None."""
