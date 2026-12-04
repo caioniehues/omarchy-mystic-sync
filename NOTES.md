@@ -55,7 +55,14 @@ Machine: MSI B650 GAMING PLUS WIFI (MS-7E26), Ryzen 5 7600X, Sapphire RX 7800 XT
 - `resting_packet()`: the enable report with every zone effect 0x1A (Rainbow wave), colour flag bit 7 cleared (rainbow
   instead of the zone colour), JCORSAIR effect 0x1A, save byte 0. Sent twice 50 ms apart it gives a smooth hardware
   rainbow; the next enable report brings per-LED mode back. Frame 6471 of `docs/usb/mystic-layout-resting.pcapng` is
-  the exact report (the test fixture). The engine sends it when paused and on SIGTERM / stdin EOF.
+  the exact report (the test fixture). The engine sends it when paused, while the screensaver runs, and on SIGTERM /
+  stdin EOF.
+- Other looks, checked by eye: effect 0x16 (colour shift, rainbow colours) shifts all fans together; 0x02 (breathing)
+  and 0x01 (static) with the colour bytes set and colour flag bit 7 kept show that colour. A look change reopens the
+  board: enable report, then the resting report twice (`docs/usb/rest-looks.pcapng`, byte 184 always 0, 0 failed
+  transfers). A shell restart does not run the engine's exit cleanup: no resting report was sent on 2026-12-04.
+- The screensaver is `/usr/lib/omarchy-screensaver/omarchy-screensaver`, a layer-shell client; the engine finds it
+  by its `comm`, `omarchy-screens` (cut to 15 characters), every 5 s.
 
 ### USB evidence (usb-rea, usbmon on bus 6)
 - Captures in `docs/usb/`: `mystic2.pcapng` (one write per colour, labelled) and `mystic-stream.pcapng` (20 fps stream).
@@ -106,10 +113,17 @@ Machine: MSI B650 GAMING PLUS WIFI (MS-7E26), Ryzen 5 7600X, Sapphire RX 7800 XT
 - **Cost:** about 0.5 % of one core (`ps`, first 108 s including a load ramp).
 
 ## Omarchy plugin gotchas
-- `omarchy plugin validate` refuses a plugin folder that is itself a symlink; validate the repo path.
-- The symlinked plugin always logs `qmlscanner: Module path ... is outside of the config folder`, and saving a file
-  does not hot-reload it: run `omarchy-restart-shell` after editing QML. Editing `engine.py` only needs the engine
-  restarted (kill its PID; the service restarts it within seconds).
+- The repo is the plugin folder itself (`~/.config/omarchy/plugins/caio.thermal-rgb`; `~/Projects/mine/omarchy-thermal-rgb`
+  links to it), because `omarchy plugin validate` and the plugin rules refuse symlinks. `omarchy plugin remove`
+  runs `rm -rf` on a folder with `.git`, and this checkout has no remote.
+- Saving `i18n/en.json` reloads its strings live, but an edited `Panel.qml` was still the old one in the open panel:
+  run `omarchy-restart-shell` after editing QML. The service is `keepLoaded`, so `Service.qml` changes always need
+  the restart. Editing `engine.py` only needs the engine restarted (kill its PID; the service restarts it).
+- `qmllint -I "$OMARCHY_PATH/shell"` cannot import `qs.Commons`/`qs.Ui` (it looks for `qs/Ui`), so every type from them
+  is unresolved and `Panel.qml` even shows as inheriting from itself. Link `$OMARCHY_PATH/shell` as `/tmp/qs-import/qs`
+  and lint with `-I /tmp/qs-import` (README, Tests).
+- A third-party widget gets `underFullscreen` only if it also declares `acceptsUnderFullscreen: true` (Bar.qml
+  `injectProps`). This widget animates nothing in the bar, so it declares neither.
 - `service.caseColor` is a string, so its `.r` is undefined; convert through a `color` property before mixing.
 - Importing `engine.py` from the plugin folder writes `__pycache__`, which reloads the plugin and restarts the engine:
   run tests and one-off imports with `python3 -B`.

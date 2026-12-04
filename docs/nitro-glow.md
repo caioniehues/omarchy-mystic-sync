@@ -39,10 +39,20 @@ Sapphire's TRIXX 11.2.0, or this engine.
 
 ## Resting effect
 
-When Thermal RGB is paused or stopped, `NitroGlow.rest` writes `0x15` = 100
-(TRIXX's rainbow speed) and then `0x10` = 0: the bar animates the chip's own
-rainbow across all 36 LEDs (checked by eye, 2026-12-04). The next frame reopens
-the chip, which writes `0x10` = 6 and restores `0x27`/`0x3E`.
+When Thermal RGB is paused, during the screensaver, or stopped, `NitroGlow.rest`
+writes the chosen look (`GPU_RESTS` in `engine.py`), the speed registers first
+with TRIXX's defaults. Checked by eye, 2026-12-04:
+
+| Look | Writes | Seen |
+|---|---|---|
+| rainbow | `0x15` = 100, `0x10` = 0 | the rainbow animates across all 36 LEDs |
+| runway | `0x11` = 30, `0x12` = 1, `0x10` = 1 | a light runs along the bar |
+| colour cycle | `0x13` = 2, `0x10` = 2 | the bar cycles through colours |
+| off | `0x10` = 7 | dark |
+
+Mode 4, which OpenRGB names Sapphire blue, showed a still rainbow on this card,
+so it is not offered. The next frame reopens the chip, which writes `0x10` = 6
+and restores `0x27`/`0x3E`.
 
 ## Telling a firmware setting from dead LEDs
 

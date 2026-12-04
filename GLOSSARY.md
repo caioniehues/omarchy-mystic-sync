@@ -40,16 +40,22 @@ A colour held on a LED for a moment while a palette is being composed; never sav
 **Effect**:
 How the engine animates the case frame: `solid`, `breathe`, `wave` or `dual`.
 
-**Resting effect**:
-The board's and the GPU chip's own rainbow, which they run with no engine driving them.
+**Resting look**:
+One of the board's and the GPU chip's own effects (`restBoard`, `restGpu`), which they run with no engine driving them.
 
 **Paused**:
-Thermal RGB has stepped back (`enabled` off) and both devices run their resting effect; so do they after the engine is stopped with SIGTERM.
+Thermal RGB has stepped back (`enabled` off) and both devices run their resting look; so do they while Omarchy's screensaver runs and after the engine is stopped with SIGTERM.
 _Avoid_: disabled, off
 
 **Dark**:
 Every LED is black while the engine keeps running: the screens are off, Lights off is on, fullscreen media dims them, or the brightness is 0.
 _Avoid_: paused, off
+
+**Stall**:
+A fan reading 0 rpm for 3 s while CoolerControl drives it at the curves' floor or more.
+
+**Seen range**:
+The lowest and highest value of a reading since the engine started, offered as a range in the composer.
 
 **Device**:
 The MSI Mystic Light board (USB) or the Nitro+ LED chip (I²C).

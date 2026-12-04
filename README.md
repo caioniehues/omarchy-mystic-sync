@@ -18,18 +18,26 @@ I²C) from one stdlib-only Python script; no OpenRGB server.
 - Case fans support `solid`, `breathe`, `wave`, and `dual` (two-zone) effects
   over the 240-LED per-slot stream; each header (JRGB1/2, JRAINBOW1/2) can follow
   the case colour, the GPU colour or stay off.
-- Pause (the panel's switch, or `enabled: false`) hands both devices back their own
-  rainbow; stopping the engine does the same instead of freezing the last frame.
+- Pause (the panel's switch, `enabled: false`, or `omarchy-shell caio.thermal-rgb pause`)
+  hands both devices back one of their own effects: the board's rainbow wave, colour
+  shift, or breathing/static in the theme accent, and the GPU's rainbow, runway,
+  colour cycle or off. Omarchy's screensaver gets the same hand-off, and stopping
+  the engine leaves that look instead of freezing the last frame.
 - Ambient awareness: goes dark when Hyprland turns every screen off (via
   `.socket2.sock`), optionally dims with Night Light (`hyprsunset`), and
   optionally turns off during fullscreen media playback.
+- A fan that reads 0 rpm for 3 s while CoolerControl drives it (CPU fan, pump, or
+  the six-fan splitter, which reports one rpm for all six) turns the bar icon into
+  a warning.
 - The keyboard panel (`omarchy-shell caio.thermal-rgb toggle`) opens on a header
   with the live CPU/GPU temperatures and loads and the pause switch, over three tabs
   (`Overview` / `Compose` / `Setup`): a 60 s CPU/GPU thermal sparkline,
   dual-marker palette scale, quick brightness & lights toggle, fan headers with
-  duty bars, inline source/effect/header/ambient controls, and a draggable-stop
-  palette composer whose stops read in the source's units (°C, % load, % duty)
-  with Low/High range fields and live hardware sweep testing.
+  duty bars, inline source/effect/header/ambient/paused-look controls, and a
+  draggable-stop palette composer whose stops read in the source's units (°C,
+  % load, % duty), with Low/High range fields, the range seen since the engine
+  started (one click to use it), and live hardware sweep testing.
+- On a vertical bar the temperature stacks under the glyph.
 
 Built for an MSI B650 GAMING PLUS WIFI (MS-7E26, a 185-byte Mystic Light board)
 with a Sapphire Radeon RX 7800 XT Nitro+. Other boards and cards are not
@@ -54,22 +62,51 @@ always take the per-LED mode otherwise), so the LEDs blink once per boot.
 
 ## Install
 
-Needs `python3`, `nct6687d-dkms-git` for the fan sensors, CoolerControl for the
-fan curves, and udev permissions for hidraw/USB/I²C — either the included
-standalone [99-thermal-rgb.rules](99-thermal-rgb.rules) or the `openrgb` package:
+Dependencies:
+
+- Omarchy 4.6 (`omarchy-shell`; tested on 4.6.0-rc3), and `python3` (the engine uses the standard library only)
+- `nct6687d-dkms-git` for the fan sensors, with `nct6683` blacklisted (NOTES.md)
+- CoolerControl (`coolercontrold`) for the fan curves
+- udev access to the board's hidraw/USB nodes and the GPU's I²C bus: the included
+  [99-thermal-rgb.rules](99-thermal-rgb.rules), or the `openrgb` package's rules
+
+The repository is not published, so install it by cloning a copy into the plugins
+folder. The folder must be a real directory: `omarchy plugin validate` and the
+Omarchy plugin rules refuse symlinks.
 
 ```sh
-sudo cp ~/Projects/omarchy-thermal-rgb/99-thermal-rgb.rules /etc/udev/rules.d/
+git clone <this repo> ~/.config/omarchy/plugins/caio.thermal-rgb
+sudo cp ~/.config/omarchy/plugins/caio.thermal-rgb/99-thermal-rgb.rules /etc/udev/rules.d/
 sudo udevadm control --reload-rules && sudo udevadm trigger
 
-ln -s ~/Projects/omarchy-thermal-rgb ~/.config/omarchy/plugins/caio.thermal-rgb
+omarchy-shell shell rescanPlugins
 omarchy plugin enable caio.thermal-rgb
 omarchy bar put caio.thermal-rgb --section right
-omarchy-restart-shell
 ```
 
 Run nothing else that drives these LEDs (OpenRGB, SignalRGB, the old
 mystic-sync units) at the same time: they would fight over the colours.
+
+## Usage
+
+- Left click: open the panel. Middle click: lights off/on.
+- IPC, for keybinds and scripts (`omarchy-shell caio.thermal-rgb <method>`):
+  `open`, `close`, `toggle`, `pause`, `resume`, `togglePause`, `lightsOff`
+  (toggles), and `status` (JSON: temperatures, loads, LED colours, health).
+  For example, in `~/.config/hypr/bindings.lua` (pick a free chord; `omarchy menu keybindings --print` lists the taken ones):
+  `o.bind("SUPER + CTRL + L", "Pause Thermal RGB", "omarchy-shell caio.thermal-rgb togglePause")`
+
+## Remove
+
+```sh
+omarchy plugin remove caio.thermal-rgb
+sudo rm /etc/udev/rules.d/99-thermal-rgb.rules && sudo udevadm control --reload-rules
+```
+
+`omarchy plugin remove` deletes a plugin folder that is a git checkout
+(`rm -rf`), so push or copy any local changes first. The engine leaves both
+devices on their paused look when it stops; nothing is saved to the board's
+flash, so its firmware default returns after a power cut.
 
 ## Settings
 
@@ -88,6 +125,8 @@ In the widget's settings (stored in `shell.json` with the bar entry):
 | `nightDim` | cap brightness while `hyprsunset` (Night Light) is active | `false` |
 | `nightBrightness` | brightness cap (%) during Night Light | `25` |
 | `mediaDim` | turn LEDs off during fullscreen media players/browsers | `false` |
+| `restBoard` | the fans while paused, during the screensaver and after the engine stops: `rainbow-wave`, `color-shift`, `breathing`, `static` (the last two in the theme accent) | `rainbow-wave` |
+| `restGpu` | the GPU LED then: `rainbow`, `runway`, `color-cycle`, `off` | `rainbow` |
 | `palettes` | custom palettes from the composer: name → `{"space": "oklch"\|"hsv"\|"rgb", "stops": [...]}` | `{}` |
 | `ranges` | low/high per reading, from the composer's Low/High fields: `cpu-temp`, `gpu-temp` (0–125 °C), `cpu-load`, `gpu-load` (0–100 %) | 40–90, 40–100, 0–100, 0–100 |
 | `headers` | `JRGB1`, `JRGB2`, `JRAINBOW1`, `JRAINBOW2` → `case`, `gpu` or `off` (Setup tab) | all `case` |
@@ -130,9 +169,17 @@ Invalid settings fall back to the defaults and show as a warning in the popup.
 ## Tests
 
 ```sh
+cd ~/.config/omarchy/plugins/caio.thermal-rgb
 python3 -B -I -m unittest discover -s tests   # -B: a new __pycache__ in the plugin folder reloads the plugin
-omarchy plugin validate ~/Projects/omarchy-thermal-rgb   # the repo path, not the symlink
+omarchy plugin validate "$PWD"
+# qmllint finds qs.Commons/qs.Ui only under a qs/ directory, which Omarchy's shell/ is not:
+mkdir -p /tmp/qs-import && ln -sfn "$OMARCHY_PATH/shell" /tmp/qs-import/qs
+qmllint -I /tmp/qs-import Panel.qml Service.qml
 ```
+
+qmllint's remaining warnings are `Style.font.*`, `Style.bar`, `Commons.Color.popups`
+and `bar.*` "not found on type QObject": Omarchy declares those as plain `QtObject`s,
+and its own plugins get the same warnings.
 
 CI (`.github/workflows/tests.yml`) runs the unit tests.
 
