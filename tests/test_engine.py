@@ -33,12 +33,12 @@ CAPTURED_RESTING = bytes.fromhex(
 
 
 def cc_config(cpu_part, gpu_part):
-    """A CoolerControl config.toml shaped like the real one: CPU fan and pump on one curve, intake on the max of a CPU
-    and a GPU part, the three exhaust fans on the intake minus 15 %."""
+    """A CoolerControl config.toml shaped like the real one: CPU fan and pump on one curve, both intake headers on the max
+    of a CPU and a GPU part, the exhaust fan on the intake minus 15 %, and the empty header unmanaged."""
     def graph(uid, points, device, sensor):
         return (f'[[profiles]]\nuid = "{uid}"\nname = "{uid.title()}"\np_type = "Graph"\nspeed_profile = {points}\n'
                 f'temp_source = {{ temp_name = "{sensor}", device_uid = "{device}" }}\n')
-    headers = {"fan1": "cooler", "fan2": "cooler", "fan3": "intake", "fan4": "exhaust", "fan5": "exhaust", "fan6": "exhaust"}
+    headers = {"fan1": "cooler", "fan2": "cooler", "fan3": "intake", "fan4": "0", "fan5": "intake", "fan6": "exhaust"}
     return ('[devices]\nboard = "nct6687"\ngpu = "amdgpu"\ncpu = "Test CPU"\n[device-settings.board]\n'
             + "".join(f'{fan} = {{ profile_uid = "{uid}" }}\n' for fan, uid in headers.items())
             + '[device-settings.gpu]\nfan1 = { profile_uid = "0" }\n'
@@ -126,9 +126,9 @@ class Config(unittest.TestCase):
         self.assertEqual(chains["fan1"], {"profile": "Cooler", "uid": "cooler", "shared_with": ["fan2"], "offset": None,
                                           "mix": None,
                                           "graphs": [{"source": "cpu", "points": [(30.0, 40.0), (65.0, 100.0)]}]})
-        self.assertEqual(([g["source"] for g in chains["fan3"]["graphs"]], chains["fan4"]["mix"]), (["cpu", "gpu"], "Max"))
-        self.assertEqual((chains["fan4"]["offset"], chains["fan4"]["shared_with"], chains["fan4"]["graphs"]),
-                         ([(50.0, -15.0)], ["fan5", "fan6"], chains["fan3"]["graphs"]))
+        self.assertEqual(([g["source"] for g in chains["fan3"]["graphs"]], chains["fan6"]["mix"]), (["cpu", "gpu"], "Max"))
+        self.assertEqual((chains["fan6"]["offset"], chains["fan3"]["shared_with"], chains["fan6"]["graphs"]),
+                         ([(50.0, -15.0)], ["fan5"], chains["fan3"]["graphs"]))
         self.assertNotIn("fan7", chains)
 
     def chains(self):
@@ -137,7 +137,7 @@ class Config(unittest.TestCase):
 
     def test_target_is_the_max_of_the_parts_then_the_offset(self):
         chains = self.chains()
-        duties = [engine.chain_duty(chains[f"fan{i}"], {"cpu": 56.0, "gpu": 40.0}) for i in (1, 3, 4)]
+        duties = [engine.chain_duty(chains[f"fan{i}"], {"cpu": 56.0, "gpu": 40.0}) for i in (1, 3, 6)]
         self.assertEqual([round(d, 1) for d in duties], [84.6, 70.0, 55.0])
         self.assertIsNone(engine.chain_duty(chains["fan3"], {"cpu": 56.0, "gpu": None}))  # one part unreadable
 
@@ -146,13 +146,21 @@ class Config(unittest.TestCase):
         fans = [{"label": f"F{i}", "rpm": 900, "duty": 40} for i in range(1, 7)]
         for _ in range(9):
             out = engine.fan_status(fans, chains, {"cpu": 56.0, "gpu": 40.0}, counts)
-        self.assertEqual(out[2], dict(fans[2], channel="fan3", profile="Intake", target=70, lagging=False, shared_with=[],
+        self.assertEqual(out[2], dict(fans[2], channel="fan3", profile="Intake", target=70, lagging=False, shared_with=["F5"],
                                       graphs=chains["fan3"]["graphs"], offset=None))
         out = engine.fan_status(fans, chains, {"cpu": 56.0, "gpu": 40.0}, counts)
-        self.assertEqual([f["lagging"] for f in out], [True, True, True, True, True, True])
-        self.assertEqual(out[3]["shared_with"], ["F5", "F6"])
+        self.assertEqual([f["lagging"] for f in out], [True, True, True, True, True])
+        self.assertEqual(out[3]["shared_with"], ["F3"])
         out = engine.fan_status(fans, chains, {"cpu": 30.0, "gpu": 30.0}, counts)  # on target clears at once
-        self.assertEqual([f["lagging"] for f in out], [False, False, False, True, True, True])  # exhaust asks for 25
+        self.assertEqual([f["lagging"] for f in out], [False, False, False, False, True])  # exhaust asks for 25
+
+    def test_the_empty_header_is_no_fan_so_it_never_stalls(self):
+        chains, counts = self.chains(), {}
+        fans = [{"label": f"F{i}", "rpm": 0 if i == 4 else 900, "duty": 43} for i in range(1, 7)]
+        for _ in range(engine.STALL_TICKS):   # the firmware drives System #2 with nothing on it
+            out = engine.fan_status(fans, chains, {"cpu": 56.0, "gpu": 40.0}, {})
+            stopped = engine.stalled(out, counts, engine.STALL_DUTY)
+        self.assertEqual(([f["channel"] for f in out], stopped), (["fan1", "fan2", "fan3", "fan5", "fan6"], []))
 
     def test_a_held_fan_keeps_its_curve_and_is_not_lagging(self):
         path = self.write(cc_config([[40.0, 40], [72.0, 100]], [[40.0, 40], [72.0, 100]])
@@ -550,13 +558,14 @@ class EditPlan(unittest.TestCase):
         self.assertEqual(ops[0][1]["temp_source"], self.profiles["cooler"]["temp_source"])
         self.assertEqual(ops[1], ("assign", "fan1", "new0"))
 
-    def test_intake_copies_its_mix_and_the_changed_part_only(self):  # the exhaust fans reach Intake through Exhaust
+    def test_intake_copies_its_mix_and_the_changed_part_only(self):  # fan5 and, through Exhaust, fan6 reach Intake too
         ops = self.plan("fan3", [[(40.0, 40), (72.0, 100)], [(45.0, 40), (72.0, 100)]])
         self.assertEqual([(op[0], op[1]["uid"] if op[0] != "assign" else op[2]) for op in ops],
                          [("post", "new0"), ("post", "new1"), ("assign", "new1")])
         self.assertEqual(ops[1][1]["member_profile_uids"], ["case_cpu", "new0"])  # the CPU part is shared, unchanged
 
     def test_an_offset_edit_copies_the_overlay_and_keeps_following_intake(self):
+        self.assigned["fan4"] = "exhaust"   # a second fan on the overlay
         ops = self.plan("fan6", [[(40.0, 40), (72.0, 100)]] * 2, [(50.0, -10.0)])
         self.assertEqual([op[0] for op in ops], ["post", "assign"])
         self.assertEqual((ops[0][1]["member_profile_uids"], ops[0][1]["offset_profile"]), (["intake"], [[50, -10]]))
@@ -576,9 +585,9 @@ class EditPlan(unittest.TestCase):
         labels = {f"fan{i}": f"F{i}" for i in range(1, 7)}
         same = [[(40.0, 40), (72.0, 100)]] * 2
         self.assertEqual(engine.describe_plan(path, "fan6", same, [(50.0, -10.0)], labels),
-                         {"fan": "fan6", "copies": ["Exhaust"], "edits": [], "others": ["F4", "F5"], "error": ""})
+                         {"fan": "fan6", "copies": [], "edits": ["Exhaust"], "others": [], "error": ""})
         intake = engine.describe_plan(path, "fan3", [same[0], [(45.0, 40), (72.0, 100)]], None, labels)
-        self.assertEqual((intake["copies"], intake["others"]), (["Case_Gpu", "Intake"], ["F4", "F5", "F6"]))
+        self.assertEqual((intake["copies"], intake["others"]), (["Case_Gpu", "Intake"], ["F5", "F6"]))
         self.assertIn("rising", engine.describe_plan(path, "fan1", [[(50.0, 40), (40.0, 100)]], None, labels)["error"])
 
     def test_bad_points_are_refused(self):
@@ -652,7 +661,8 @@ class Roles(unittest.TestCase):
     def test_tuning_intake_leaves_the_exhaust_on_the_old_function(self):
         ops = self.plan("intake", {"only_downward": False})
         self.assertEqual([(op[0], op[1]["uid"] if op[0] != "assign" else op[2]) for op in ops],
-                         [("post_function", "new0"), ("post", "new1"), ("post", "new2"), ("post", "new3"), ("assign", "new3")])
+                         [("post_function", "new0"), ("post", "new1"), ("post", "new2"), ("post", "new3"), ("assign", "new3"),
+                          ("assign", "new3")])   # both intake headers
         self.assertEqual(ops[3][1]["member_profile_uids"], ["new1", "new2"])
 
     def test_a_function_only_the_role_uses_is_changed_in_place(self):
@@ -681,7 +691,7 @@ class Roles(unittest.TestCase):
                                 engine.ROLES["cpu"], {}, 0, "Cpu", lambda: "x")
         self.assertEqual([(op[0], op[1]["temp_source"]) for op in back], [("put", {"temp_name": "temp1", "device_uid": "cpu"})])
 
-    def test_pressure_changes_the_exhaust_offset_for_all_three_fans_in_place(self):
+    def test_pressure_changes_the_exhaust_offset_in_place(self):
         profiles = {p["uid"]: p for p in self.cfg["profiles"]}
         assigned = {f: s["profile_uid"] for f, s in self.cfg["device-settings"]["board"].items()}
         ops = engine.plan_change(profiles, assigned, engine.ROLES["exhaust"], lambda p: p, [(50, -5)], "Exhaust", lambda: "x")
@@ -696,6 +706,10 @@ class Roles(unittest.TestCase):
         self.assertEqual(engine.draft_level(intake, hotter, None, "gpu-curve", temps, "intake"), 1.0)
         self.assertEqual(engine.draft_level(intake, same, None, "cpu-fans", temps, "intake"), None)
         self.assertEqual(engine.draft_level(intake, [same[0]], None, "fans", temps, "intake"), None)   # a curve short
+
+    def test_each_header_is_in_one_role_and_the_empty_one_in_none(self):   # cc_preview previews only a role's header
+        self.assertEqual([engine.role_of(f) for f in ("fan1", "fan2", "fan3", "fan4", "fan5", "fan6", None)],
+                         ["cpu", "cpu", "intake", None, "intake", "exhaust", None])
 
     def test_game_mode_starts_with_a_game_and_ends_thirty_seconds_after_the_last(self):
         self.assertEqual(engine.game_job(True, False, 0, "loud"), "start")
@@ -955,20 +969,20 @@ class CoolerControlClient(unittest.TestCase):
         os.makedirs(os.path.join(self.dir, "state"))
         path = os.path.join(self.dir, "state", "identify.json")
         with open(path, "w") as f:
-            json.dump({"board": "board", "fan": "fan4", "uid": "exhaust", "mode": None}, f)
-        self.cc.assigned["fan4"], self.cc.read_only = "manual 100", True
+            json.dump({"board": "board", "fan": "fan6", "uid": "exhaust", "mode": None}, f)
+        self.cc.assigned["fan6"], self.cc.read_only = "manual 100", True
         self.client.submit("set_token", self.cc.token)
         self.client.submit("identify", "fan5")   # CoolerControl still refuses: nothing else runs, the record stays
         self.assertIn("403", self.run_jobs()["error"])
-        self.assertEqual((self.cc.assigned["fan4"], self.cc.assigned["fan5"], os.path.exists(path)),
-                         ("manual 100", "exhaust", True))
+        self.assertEqual((self.cc.assigned["fan6"], self.cc.assigned["fan5"], os.path.exists(path)),
+                         ("manual 100", "intake", True))
         self.cc.read_only, self.cc.requests = False, []
         self.client.submit("identify", "fan5")
         self.assertEqual(self.run_jobs()["error"], "")
-        self.assertEqual((self.cc.assigned["fan4"], self.cc.assigned["fan5"], os.path.exists(path)),
-                         ("exhaust", "exhaust", False))
+        self.assertEqual((self.cc.assigned["fan6"], self.cc.assigned["fan5"], os.path.exists(path)),
+                         ("exhaust", "intake", False))
         puts = [p for m, p, b in self.cc.requests if m == "PUT"]
-        self.assertEqual(puts, ["/devices/board/settings/fan4/profile", "/devices/board/settings/fan5/manual",
+        self.assertEqual(puts, ["/devices/board/settings/fan6/profile", "/devices/board/settings/fan5/manual",
                                 "/devices/board/settings/fan5/profile"])
 
     def test_a_hand_back_whose_curve_was_deleted_lets_go(self):   # else it would hold up every write for good
@@ -977,13 +991,13 @@ class CoolerControlClient(unittest.TestCase):
         os.makedirs(os.path.join(self.dir, "state"))
         path = os.path.join(self.dir, "state", "identify.json")
         with open(path, "w") as f:
-            json.dump({"board": "board", "fan": "fan4", "uid": "deleted", "mode": None}, f)
-        self.cc.assigned["fan4"] = "manual 100"
+            json.dump({"board": "board", "fan": "fan6", "uid": "deleted", "mode": None}, f)
+        self.cc.assigned["fan6"] = "manual 100"
         self.client.submit("set_token", self.cc.token)
         self.client.submit("identify", "fan5")
-        self.assertIn("fan4 stays flat out", self.run_jobs()["error"])
-        self.assertEqual((self.cc.assigned["fan4"], self.cc.assigned["fan5"], os.path.exists(path)),
-                         ("manual 100", "exhaust", False))
+        self.assertIn("fan6 stays flat out", self.run_jobs()["error"])
+        self.assertEqual((self.cc.assigned["fan6"], self.cc.assigned["fan5"], os.path.exists(path)),
+                         ("manual 100", "intake", False))
         self.client.submit("identify", "fan5")   # the next write runs
         self.assertEqual(self.run_jobs()["error"], "")
         self.assertIn(("PUT", "/devices/board/settings/fan5/manual"), [(m, p) for m, p, b in self.cc.requests])
@@ -1009,8 +1023,8 @@ class CoolerControlRoles(unittest.TestCase):
                               "speed_profile": [[45.0, 20], [85.0, 100]],
                               "temp_source": {"temp_name": "Auto EMA temp1 8s", "device_uid": "sensors"}}],
                 "assignments": [{"device_uid": "board", "channel_name": f, "profile_uid": u} for f, u in
-                                [("fan1", "p1"), ("fan2", "p1"), ("fan3", "intake"), ("fan4", "exhaust"),
-                                 ("fan5", "exhaust"), ("fan6", "exhaust")]]}
+                                [("fan1", "p1"), ("fan2", "p1"), ("fan3", "intake"), ("fan5", "intake"),
+                                 ("fan6", "exhaust")]]}
 
     def test_a_preset_is_generated_kept_as_a_mode_and_restore_removes_it(self):
         self.cc.proposal = self.silent_cpu()
@@ -1020,7 +1034,7 @@ class CoolerControlRoles(unittest.TestCase):
         body = next(b for m, p, b in self.cc.requests if p == "/profiles/generate")
         self.assertEqual(body, {"assignments": [{"device_uid": "board", "channel_name": f, "kind": k} for f, k in
                                                 [("fan1", "CpuCooler"), ("fan2", "CpuCooler"), ("fan3", "CaseIntake"),
-                                                 ("fan4", "CaseExhaust"), ("fan5", "CaseExhaust"), ("fan6", "CaseExhaust")]],
+                                                 ("fan5", "CaseIntake"), ("fan6", "CaseExhaust")]],
                                 "key_temps": {"cpu": {"temp_name": "temp1", "device_uid": "cpu"},
                                               "gpu": {"temp_name": "temp2", "device_uid": "gpu"}},
                                 "global_preset": "Performance", "preset_overrides": [{"kind": "CpuCooler", "preset": "Silent"}]})
@@ -1067,14 +1081,14 @@ class CoolerControlRoles(unittest.TestCase):
     def test_a_hold_pins_a_role_until_released(self):
         self.client.submit("hold", "exhaust", 60)
         state = self.run_jobs()
-        self.assertEqual((state["hold"], self.cc.assigned["fan4"], self.cc.assigned["fan6"]), ({"exhaust": 60}, "manual 60", "manual 60"))
+        self.assertEqual((state["hold"], self.cc.assigned["fan4"], self.cc.assigned["fan6"]), ({"exhaust": 60}, "0", "manual 60"))
         self.assertEqual(engine.CoolerControl(self.client.api, self.token, os.path.join(self.dir, "state"),
                                               start=False).state["hold"], {"exhaust": 60})   # kept across restarts
         self.client.submit("apply", "fan1", [[(30.0, 35), (65.0, 100)]], None, "Fan")
         self.assertIn("release", self.run_jobs()["error"])
         self.client.submit("release", "exhaust")
         state = self.run_jobs()
-        self.assertEqual((state["hold"], self.cc.assigned["fan4"]), ({}, "exhaust"))
+        self.assertEqual((state["hold"], self.cc.assigned["fan6"]), ({}, "exhaust"))
         self.client.submit("hold", "cpu", 10)
         self.assertIn("20-100", self.run_jobs()["error"])
 
@@ -1087,7 +1101,7 @@ class CoolerControlRoles(unittest.TestCase):
         self.assertEqual((self.cc.active, self.cc.assigned["fan1"]), (None, "manual 50"))
         self.client.submit("release", "cpu")
         self.run_jobs()
-        self.assertEqual((self.cc.active, self.cc.assigned["fan1"], self.cc.assigned["fan4"]), ("m", "cooler", "exhaust"))
+        self.assertEqual((self.cc.active, self.cc.assigned["fan1"], self.cc.assigned["fan6"]), ("m", "cooler", "exhaust"))
 
     def modes(self):
         quiet = dict(self.cc.assigned)
@@ -1127,13 +1141,13 @@ class CoolerControlRoles(unittest.TestCase):
     def test_a_mode_switched_to_is_not_undone_by_a_pending_hand_back(self):
         self.modes()
         os.makedirs(os.path.dirname(self.client.identify_path), exist_ok=True)
-        with open(self.client.identify_path, "w") as f:   # fan4's hand-back failed while "quiet" was active
-            json.dump({"board": "board", "fan": "fan4", "uid": "exhaust", "mode": "quiet"}, f)
-        self.cc.assigned["fan4"], self.cc.active = "manual 100", None
+        with open(self.client.identify_path, "w") as f:   # fan6's hand-back failed while "quiet" was active
+            json.dump({"board": "board", "fan": "fan6", "uid": "exhaust", "mode": "quiet"}, f)
+        self.cc.assigned["fan6"], self.cc.active = "manual 100", None
         self.client.submit("game_start", "loud")
         self.client.submit("recover")   # the 60 s retry, after the switch
         self.assertEqual(self.run_jobs()["error"], "")
-        self.assertEqual((self.cc.active, self.cc.assigned["fan1"], self.cc.assigned["fan4"]), ("loud", "manual 100", "exhaust"))
+        self.assertEqual((self.cc.active, self.cc.assigned["fan1"], self.cc.assigned["fan6"]), ("loud", "manual 100", "exhaust"))
 
     def test_the_cpu_cooler_is_never_held_below_its_curve(self):
         self.client.submit("hold", "cpu", 40, 55)

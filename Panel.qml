@@ -312,8 +312,8 @@ Panel {
     const v = Math.max(-50, Math.min(50, pressureNow + dir * (big ? 5 : 1)))
     const now = roles.exhaust && roles.exhaust.offset !== null ? -roles.exhaust.offset : 0
     tuneDraft = { fields: tuneDraft.fields, smoothing: tuneDraft.smoothing, pressure: v === now ? undefined : v }
-    const fan = fanByChannel("fan4")
-    if (fan) service.ccSend({ cmd: "cc_preview", fan: "fan4", graphs: livePoints(fan), offset: [[50, -v]] })
+    const fan = fanByChannel("fan6")
+    if (fan) service.ccSend({ cmd: "cc_preview", fan: "fan6", graphs: livePoints(fan), offset: [[50, -v]] })
   }
   function askTune() {
     const parts = []

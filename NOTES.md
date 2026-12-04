@@ -8,15 +8,19 @@ Machine: MSI B650 GAMING PLUS WIFI (MS-7E26), Ryzen 5 7600X, Sapphire RX 7800 XT
 ## Fans (working)
 - Driver: `nct6687d-dkms-git` (AUR); `nct6683` blacklisted in `/etc/modprobe.d/nct6683_blacklist.conf`,
   loaded via `/etc/modules-load.d/nct6687.conf`. Old `/etc/modules-load.d/nct6683.conf.disabled`.
-- Headers: fan1 CPU, fan2 Pump (both = air-cooler fans), fan3 System #1 (3 intake fans from an MSI MAG CoreLiquid
-  M360 kit, one rpm), fan4-6 System #2-4 (exhaust, Nox H-Fan Pro). The other 3 intake fans, Nox Hummer Easy Link
-  Lite (3-pin), run from the GPU's fan header, so they follow the card, not CoolerControl.
+- Headers (since 2026-12-04, afternoon): fan1 CPU and fan2 Pump drive the air cooler push-pull (2 Nox Hummer H-Fan
+  Pro); fan3 System #1, the 3 side intake fans from an MSI MAG CoreLiquid M360 kit (one rpm); fan4 System #2 is empty
+  (CoolerControl "Unmanaged", so the firmware drives it, `pwm4_enable` 2; in no engine role, so no fan and no stall);
+  fan5 System #3, the 3 bottom intake Nox Hummer Easy Link Lite (3-pin, one rpm), header in **DC** mode; fan6
+  System #4, the third H-Fan Pro, exhaust. Before: the cooler's own fans on fan1/fan2, the 3 H-Fan Pro as exhaust on
+  fan4-6, and the Easy Link Lite fans on the GPU's fan header, following the card, not CoolerControl.
 - CoolerControl 5.1.1 (`coolercontrold`, API 127.0.0.1:11987, login CCAdmin / default password, change it).
   The panel writes through the API with a write-access token (`~/.config/caio.thermal-rgb/coolercontrol-token`).
   - Base setup (what Restore returns to): CoolerControl's generated **Performance** set. fan1, fan2 → "CPU Cooler
     (Performance)", Tctl `[30,40] [50,70] [65,100]`; fan3 → "Case Airflow (Performance)", Mix Max of a Tctl and a
     GPU-junction part, both `[40,40] [60,80] [72,100]`; fan4-6 → "Case Exhaust (Performance)", that minus 15 %.
-    Function "Auto Fan (Performance)": deviance 1 °C, response 1 s, only downward.
+    Function "Auto Fan (Performance)": deviance 1 °C, response 1 s, only downward. After the layout change the
+    snapshot was edited to match: fan5 → "Case Airflow (Performance)", fan4 → "Unmanaged".
   - Generated presets come from `resources/auto_profiles.toml` in the daemon (tag 5.1.1); Silent smooths the CPU
     cooler through an `Auto EMA temp1 8s` custom sensor.
   - Older profiles `p_cpu_cooler`, `p_case_cpu`, `p_case_gpu`, `p_intake` and function `fn_smooth` still exist but
@@ -37,13 +41,18 @@ Machine: MSI B650 GAMING PLUS WIFI (MS-7E26), Ryzen 5 7600X, Sapphire RX 7800 XT
   `nct6687_write_target`).
 - Profiles made before calibration are read on the new scale: auto-create (the panel's presets) marks converted ones
   `(…, Calibrated)`. The preset Modes were regenerated after calibration for that reason.
+- **Stale since the layout change** (floors above are from the old layout): fan1, fan2 and fan5 have other fans now,
+  and `calibrations.json` still holds the DC-mode set for fan3-6 (same as `calibrations-dc.json`, see BIOS and EC)
+  while SYS Fan1, 2 and 4 run PWM. Until fan1, fan2, fan3, fan5 and fan6 are calibrated again in CoolerControl, their
+  true duty and the stall floors are off.
 
 ### BIOS and EC (7E26 BIOS 1.O4, 2026-12-04)
 - The live HII database (address and length in the `HiiDB` EFI variable, a `Reserved` range readable through
   `/dev/mem`) holds the Setup forms; IFRExtractor-RS form package 8 with string package 16 gives Hardware Monitor.
   Copies and decoders: `~/.local/share/caio.thermal-rgb/bios-2026-12-04/` (`decode.py`, `ecdump.py`, `after-dc.sh`).
 - `Setup` variable (`ec87d643-…`) offsets: fan type select CPU `0x37C` (Auto Detect), Pump `0x394` (PWM), SYS Fan1-4
-  `0x3AC 0x3C7 0x3E2 0x3FD` (0 PWM, 1 DC, 2 Auto). SYS Fan1-4 are set to **PWM**; the factory default (`StdDefaults`)
+  `0x3AC 0x3C7 0x3E2 0x3FD` (0 PWM, 1 DC, 2 Auto). SYS Fan1, 2 and 4 are set to **PWM**, SYS Fan3 to **DC** (`0x3E2` = 1,
+  read from efivarfs after the layout change, for the 3-pin Easy Link Lite fans); the factory default (`StdDefaults`)
   is DC. Smart Fan is enabled on all; SYS Fan2-4 curves are 0/25/58/75 % at 0/45/70/85 °C.
 - EC port 1 (`0xA24` page, `0xA25` index, `0xA26` data). With the driver unloaded the firmware drives everything:
   `0xA00` (manual bits) 0, chip duty out (`0x160+`) 38/38/31/12/12/12 % with the exhaust still at its floor,
@@ -56,8 +65,8 @@ Machine: MSI B650 GAMING PLUS WIFI (MS-7E26), Ryzen 5 7600X, Sapphire RX 7800 XT
   the cooler's headers were PWM/Auto all
   along. No fan model here lists a 0 rpm mode on PWM: Nox H-Fan Pro 600-2200 rpm, start voltage 7 V
   (nox-xtreme.com/en/cooling/h-fan-pro); M360 fans up to 2000 rpm at 21.6-78.7 CFM, so a ~550 rpm minimum, which
-  matches fan3's 530 rpm floor (msi.com MAG-CORELIQUID-M360/Specification). The Easy Link Lite fans stop with the
-  GPU's zero rpm (amdgpu `gpu_od/fan_ctrl/fan_zero_rpm_enable` 1, stop temperature 55 °C).
+  matches fan3's 530 rpm floor (msi.com MAG-CORELIQUID-M360/Specification). On the GPU's header, the Easy Link Lite
+  fans stopped with the GPU's zero rpm (amdgpu `gpu_od/fan_ctrl/fan_zero_rpm_enable` 1, stop temperature 55 °C).
 - Manual (B650 GAMING PLUS WIFI, p. 41): SYS_FAN1~4 default to DC mode, 2 A / 24 W each; CPU_FAN1 Auto and
   PUMP_FAN1 PWM, 3 A / 36 W. In DC mode pin 2 carries the control voltage and pin 4 is not connected, so a 4-pin fan
   sees its PWM input open (full speed) and only the voltage sets its speed.
@@ -70,7 +79,8 @@ Machine: MSI B650 GAMING PLUS WIFI (MS-7E26), Ryzen 5 7600X, Sapphire RX 7800 XT
 
 ### State left at the end of the 2026-12-04 session
 - Active Mode **Thermal RGB · CPU Balanced · Case Balanced**, regenerated after calibration (`(Balanced, Calibrated)`
-  profiles); the four older Thermal RGB Modes were deleted.
+  profiles); the four older Thermal RGB Modes were deleted. After the layout change fan5 moved to "Case Airflow
+  (Balanced, Calibrated)" and fan4 to "Unmanaged", saved into that Mode.
 - CPU smoothing was set to 4 s by mistake, then back to the preset's 8 s; the unused `Auto EMA temp1 4s` sensor
   remains.
 - `~/.local/state/caio.thermal-rgb/cc-snapshot.json` exists: Restore (`r` in the wide view) returns to the

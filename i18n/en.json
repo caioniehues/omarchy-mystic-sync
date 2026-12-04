@@ -82,7 +82,7 @@
   "fans.game_note": "While a game is open (a window Omarchy tags game), CoolerControl runs this Mode; 30 s after the last game closes, the Mode from before comes back, unless you picked another in the meantime.",
   "fans.tuning": "FAN TUNING",
   "fans.tuning_note.cpu": "CPU fan and pump.",
-  "fans.tuning_note.intake": "The exhaust fans follow the intake curve; tuning intake leaves them on their own copy.",
+  "fans.tuning_note.intake": "Both intake headers. The exhaust fan follows the intake curve; tuning intake leaves it on its own copy.",
   "fans.tuning_note.exhaust": "Exhaust runs the intake curve plus its offset; pressure sets that offset.",
   "fans.hold": "HOLD A SPEED",
   "fans.held_at": "HELD AT %1 %",

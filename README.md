@@ -27,9 +27,10 @@ I²C) from one stdlib-only Python script; no OpenRGB server.
   them on their own effect.
 - Goes dark when Hyprland turns every screen off (via `.socket2.sock`), and with
   Lights off; both win over a pause and over the screensaver's hand-off.
-- A fan that reads 0 rpm for 3 s while CoolerControl drives it (CPU fan, pump, or
-  the intake header, whose three fans report one rpm) turns the bar icon into
-  a warning and is badged "NOT SPINNING" in the panel's fan list.
+- A fan that reads 0 rpm for 3 s while CoolerControl drives it (CPU fan, pump, exhaust, or
+  an intake header, whose three fans report one rpm) turns the bar icon into
+  a warning and is badged "NOT SPINNING" in the panel's fan list. The empty
+  System #2 header is no fan: the fan list and the fan view leave it out.
 - A wide fan view (`Fans` in the panel header, or `e`): one card per fan with its duty,
   rpm over the last minute, the CoolerControl profile driving it and the duty that
   profile's curves ask for, the fans sharing it, and the curves themselves with a dot

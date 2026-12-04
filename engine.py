@@ -41,8 +41,9 @@ CC_TOKEN = os.path.expanduser("~/.config/caio.thermal-rgb/coolercontrol-token") 
 CC_STATE = os.path.expanduser("~/.local/state/caio.thermal-rgb")
 IDENTIFY_SECONDS = 4  # how long Identify runs a fan flat out
 GAME_LINGER = 30      # seconds the game Mode stays after the last game window closes
-# The board's headers by what they cool, as CoolerControl's profile generator names the kinds.
-ROLES = {"cpu": ("fan1", "fan2"), "intake": ("fan3",), "exhaust": ("fan4", "fan5", "fan6")}
+# The board's headers by what they cool, as CoolerControl's profile generator names the kinds. fan4 (System #2) is empty:
+# in no role, so it is no fan (role_of), and the fan list and the stall check leave it out.
+ROLES = {"cpu": ("fan1", "fan2"), "intake": ("fan3", "fan5"), "exhaust": ("fan6",)}
 ROLE_KINDS = {"cpu": "CpuCooler", "intake": "CaseIntake", "exhaust": "CaseExhaust"}
 ROLE_LABELS = {"cpu": "CPU cooler", "intake": "Intake", "exhaust": "Exhaust"}   # in copied profile names
 PRESETS = ("Silent", "Balanced", "Performance")
@@ -794,7 +795,7 @@ class CoolerControl:
                                    ROLES[role], fields, smoothing, ROLE_LABELS[role], lambda: str(uuid.uuid4())))
 
     def _pressure(self, pressure):
-        """Positive pressure: the exhaust fans run this many points below the intake curve (negative: above it)."""
+        """Positive pressure: the exhaust runs this many points below the intake curve (negative: above it)."""
         if type(pressure) is not int or not -50 <= pressure <= 50:
             raise ValueError("pressure is -50 to 50 points")
         now = self.everything()
@@ -1009,14 +1010,21 @@ def chain_duty(chain, temps):
     return max(0.0, min(100.0, duty))
 
 
+def role_of(fan):
+    """The role a header is in, or None for one with no fan on it (fan4)."""
+    return next((role for role, fans in ROLES.items() if fan in fans), None)
+
 def fan_status(fans, chains, temps, counts, held=None):
     """The fans with what drives them: profile, target duty, the fans sharing the profile, and lagging once duty and
     target stay over LAG_POINTS apart for LAG_TICKS calls in a row (counts carries the runs between calls). A held fan
-    ({fan: duty}) also carries held, and is never lagging: it runs off its curve on purpose."""
+    ({fan: duty}) also carries held, and is never lagging: it runs off its curve on purpose. A header in no role (the
+    empty one) is left out."""
     labels = {f"fan{i}": f["label"] for i, f in enumerate(fans, 1)}
     held = held or {}
     out = []
     for i, f in enumerate(fans, 1):
+        if role_of(f"fan{i}") is None:
+            continue
         chain = chains.get(f"fan{i}")
         target = chain_duty(chain, temps) if chain else None
         off = target is not None and f["duty"] is not None and abs(f["duty"] - target) > LAG_POINTS
@@ -1882,8 +1890,9 @@ def run(board, gpu_led):
             status_at = now + 1
             temps = [t for t in (s["cpu"], s["gpu"]) if t is not None]
             floors = {labels[fan]: rng[0] for fan in labels if (rng := chain_range(chains.get(fan)))}
-            stopped = stalled(s["fans"], stall_counts, STALL_DUTY, floors)
             held = {fan: duty for role, duty in cc.state["hold"].items() for fan in ROLES[role]}
+            fans = fan_status(s["fans"], chains, {"cpu": s["cpu"], "gpu": s["gpu"]}, lag_counts, held)
+            stopped = stalled(fans, stall_counts, STALL_DUTY, floors)
             if dpms.games:
                 game_seen = now
             if job := game_job(dpms.games > 0, game_started, now - game_seen, cfg["gameMode"]):
@@ -1894,9 +1903,7 @@ def run(board, gpu_led):
             if hot and held and cc.jobs.empty() and not cc.state["busy"]:
                 for role in cc.state["hold"]:   # too hot to keep a fan off its curve
                     cc.submit("release", role)
-            fans, curves = split_curves([dict(f, stalled=f["label"] in stopped)
-                                         for f in fan_status(s["fans"], chains, {"cpu": s["cpu"], "gpu": s["gpu"]},
-                                                             lag_counts, held)])
+            fans, curves = split_curves([dict(f, stalled=f["label"] in stopped) for f in fans])
             status = {"cpu": s["cpu"], "gpu": s["gpu"], "hot": max(temps) if temps else None,
                       "cpu_load": None if s["cpu_load"] is None else round(s["cpu_load"]), "gpu_load": s["gpu_load"],
                       "fans": fans, "gpu_fan": s["gpu_fan"], "cc": dict(cc.state, mode=mode), "cc_plan": cc_plan,
@@ -1999,9 +2006,9 @@ def run(board, gpu_led):
                     cc.submit("hold", msg["role"], msg.get("duty"), need)
                 elif cmd == "cc_release" and msg.get("role") in ROLES:
                     cc.submit("release", msg["role"])
-                elif cmd == "cc_preview" and chains.get(msg.get("fan")) and isinstance(msg.get("graphs"), list):
+                elif (cmd == "cc_preview" and chains.get(msg.get("fan")) and isinstance(msg.get("graphs"), list)
+                      and (role := role_of(msg["fan"]))):
                     fan = msg["fan"]
-                    role = next(r for r, fans in ROLES.items() if fan in fans)
                     temps = {"cpu": s["cpu"], "gpu": s["gpu"]} if s else {"cpu": None, "gpu": None}
                     for led, src_key, pal in (("case", "caseSource", cfg["palette"]),
                                               ("gpu", "gpuSource", cfg["gpuPalette"] or cfg["palette"])):
