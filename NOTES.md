@@ -84,8 +84,8 @@ Machine: MSI B650 GAMING PLUS WIFI (MS-7E26), Ryzen 5 7600X, Sapphire RX 7800 XT
   moved fan6 onto "CPU Cooler (Balanced, Calibrated)" (a dry `POST /profiles/generate` first: it reused every profile
   and made nothing new). Before it, **Thermal RGB · CPU Balanced · Case Balanced**, regenerated after calibration
   (`(Balanced, Calibrated)` profiles), with fan5 moved to "Case Airflow (Balanced, Calibrated)" and fan4 to
-  "Unmanaged" after the layout change; that Mode still holds fan6 on "Case Exhaust". The four older Thermal RGB Modes
-  were deleted.
+  "Unmanaged" after the layout change; it held fan6 on "Case Exhaust", so it was deleted. The four older Thermal RGB
+  Modes were deleted too.
 - CPU smoothing was set to 4 s by mistake, then back to the preset's 8 s; the unused `Auto EMA temp1 4s` sensor
   remains.
 - `~/.local/state/caio.thermal-rgb/cc-snapshot.json` exists: Restore (`r` in the wide view) returns to the
