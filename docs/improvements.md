@@ -150,7 +150,7 @@ Times are for the agent doing the work, verification included.
    field. Fixed on the way: Connect called a `refocus()` the phase 5 split never added, and the hold dialog's button
    said Apply.
 
-### 8. Alerts (about 2 h)
+### 8. Alerts (about 2 h) — done
 
 1. The engine reports `alert`: the stalled fans (existing 3 s rule), CPU at 95 °C or more for 10 s, GPU junction at
    its hwmon `temp2_crit` (110 °C here) or more. Thresholds are constants; the GPU one comes from the card.
@@ -160,6 +160,8 @@ Times are for the agent doing the work, verification included.
    temperature, and one low-urgency notification when it clears.
    → verify: tests feed stalled and hot sensor readings; live: a test-only stdin command (`{"cmd":"alert_test"}`,
    kept for checking by eye) flashes the LEDs for 5 s and sends the notification.
+   Built: checked on the wire (`dumpcap -i usbmon6`): after `alert_test`, 0x53 frames alternate full red and black
+   every 0.5 s for 5 s, then the palette colour returns; one critical notification at the start, one low at the end.
 
 ### 9. Gauge effect (about 1 h)
 

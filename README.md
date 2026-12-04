@@ -60,6 +60,12 @@ I²C) from one stdlib-only Python script; no OpenRGB server.
   bar shows a pin (󰐃) and names the hold in its tooltip. Restore undoes all of it:
   profiles, functions, sensors, assignments and Modes; its dialog says when the snapshot
   was taken and how many of each it deletes, and whether the active Mode is one of them.
+- Alerts: a fan stopped while driven (0 rpm for 3 s), the CPU at 95 °C or more for
+  10 s, or the GPU junction at its critical temperature (hwmon `temp2_crit`, 110 °C on
+  this card) flash both LEDs red at 1 Hz, over the palette, pause, the screensaver,
+  dark screens and Lights off, until it clears. Each alert sends a critical
+  notification as it starts and a low one as it clears. To check by eye, send the
+  engine `{"cmd":"alert_test"}`: 5 s of the flash and both notifications.
 - The keyboard panel (`omarchy-shell caio.thermal-rgb toggle`) opens on a header
   with the live CPU/GPU temperatures and loads and the pause switch, over three tabs
   (`Overview` / `Compose` / `Setup`): a CPU/GPU thermal sparkline over the last
@@ -83,7 +89,7 @@ supported: the GPU LED is only written on that card's PCI subsystem
 /proc/stat, gpu_busy_percent ──────────┼─ engine.py (4 Hz) ───┤
 /etc/coolercontrol/config.toml ────────┤   ≤ 30 fps easing    └─ regs 0x1A-0x1C, 0x3E → /dev/i2c-N → Nitro Glow → GPU LED
 Hyprland .socket2.sock, /proc ────────┘
-          stdout: one JSON status line per second   ▲ stdin: reset, config, theme, preview, sweep
+          stdout: one JSON status line per second   ▲ stdin: reset, config, theme, preview, sweep, alert_test
                         ▼                            │
                  Service.qml ◄──── settings ──── Panel.qml
 ```

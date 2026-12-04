@@ -62,6 +62,23 @@ Item {
   readonly property string gpuPalette: status.gpu_palette !== undefined ? String(status.gpu_palette) : ""
   readonly property string effect: status.effect !== undefined ? String(status.effect) : "solid"
   readonly property var health: status.health !== undefined ? status.health : ({})
+  // What the engine flashes the LEDs red for (engine.py alerts_now): "cpu", "gpu", "fan:<label>", "test".
+  readonly property var alerts: status.alert !== undefined ? status.alert : []
+  property var _alerted: []
+  // One critical notification as each alert starts, a low one as it clears.
+  onAlertsChanged: {
+    for (const a of alerts) if (_alerted.indexOf(a) < 0) notifyAlert(a, false)
+    for (const a of _alerted) if (alerts.indexOf(a) < 0) notifyAlert(a, true)
+    _alerted = alerts
+  }
+  function notifyAlert(alert, cleared) {
+    const kind = alert.indexOf("fan:") === 0 ? "fan" : alert
+    const temp = kind === "cpu" ? cpu : gpu
+    const what = kind === "fan" ? alert.slice(4) : Commons.I18n.formatNumber(temp === null ? 0 : Math.round(temp))
+    Commons.Util.execArgv(["omarchy-notification-send", "-u", cleared ? "low" : "critical",
+                           "-g", kind === "fan" ? "󱑬" : "󰸁", strings.t("alert.title"),
+                           strings.t("alert." + kind + (cleared ? ".clear" : "")).arg(what)])
+  }
   readonly property var configErrors: status.config_errors !== undefined ? status.config_errors : []
   readonly property string resetError: status.reset_error !== undefined ? String(status.reset_error) : ""
   readonly property bool healthy: {
@@ -124,6 +141,8 @@ Item {
     running: root.previewing !== null
     onTriggered: if (engine.running) engine.write(JSON.stringify(root.previewing) + "\n")
   }
+
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
   Process {
     id: engine

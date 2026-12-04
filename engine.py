@@ -945,6 +945,15 @@ def only_changed(parts, sent):
     sent.update(out)
     return out
 
+def alerts_now(hot, stopped, testing=False):
+    """What the LEDs flash and Service.qml notifies for: "cpu" and "gpu" too hot (overheated), "fan:<label>" for each
+    stalled fan, and "test" while alert_test runs."""
+    return hot + [f"fan:{label}" for label in stopped] + ["test"] * testing
+
+def alert_colour(now):
+    """The alert flash, 1 Hz: red for the first half of each second, black for the second."""
+    return (255, 0, 0) if now % 1.0 < 0.5 else (0, 0, 0)
+
 def overheated(s, ticks, gpu_crit):
     """Which of "cpu" and "gpu" is too hot: the CPU at CPU_CRIT or more for CRIT_TICKS calls in a row (ticks carries
     the run between calls), the GPU junction at its critical temperature at once."""
@@ -1662,6 +1671,7 @@ def run(board, gpu_led):
     theme_stops = list(DEFAULT_THEME_STOPS)
     palettes_status = palettes_for_status(cfg, theme_stops)
     sent = {}   # the status line's rarely changing parts, as last sent
+    alerts, alert_test_until = [], 0.0
     seen, stall_counts, saver_on = {}, {}, False
     s, target, x, gpu_target, gx = None, 0.0, None, 0.0, None
     prev_stat, preview, preview_until, sweep = None, None, 0.0, None
@@ -1731,7 +1741,10 @@ def run(board, gpu_led):
         slots = render_case_slots(cfg["effect"], rgb, x, cfg["brightness"], dark, active_preview)
         board.look = (BOARD_RESTS[cfg["restBoard"]], theme_stops[0][1] if cfg["restBoard"] in COLOURED_RESTS else None)
         gpu_led.look = cfg["restGpu"]  # also what main() leaves them on when the engine stops
-        if resting:  # no-ops once resting; the next frame after it ends re-enables per-LED mode
+        if alerts:   # red at 1 Hz and full brightness, over pause, screensaver, dark and Lights off
+            board.show_slots([alert_colour(now)] * 240)
+            gpu_led.show(alert_colour(now))
+        elif resting:  # no-ops once resting; the next frame after it ends re-enables per-LED mode
             board.rest()
             gpu_led.rest()
         else:
@@ -1744,7 +1757,9 @@ def run(board, gpu_led):
             floors = {labels[fan]: rng[0] for fan in labels if (rng := chain_range(chains.get(fan)))}
             stopped = stalled(s["fans"], stall_counts, STALL_DUTY, floors)
             held = {fan: duty for role, duty in cc.state["hold"].items() for fan in ROLES[role]}
-            if overheated(s, hot_ticks, gpu_crit) and held and cc.jobs.empty() and not cc.state["busy"]:
+            hot = overheated(s, hot_ticks, gpu_crit)
+            alerts = alerts_now(hot, stopped, now < alert_test_until)
+            if hot and held and cc.jobs.empty() and not cc.state["busy"]:
                 for role in cc.state["hold"]:   # too hot to keep a fan off its curve
                     cc.submit("release", role)
             fans, curves = split_curves([dict(f, stalled=f["label"] in stopped)
@@ -1762,7 +1777,7 @@ def run(board, gpu_led):
                       "spans": {src: rng for src in (*FAN_HEADERS, "gpu-curve") if (rng := fan_span(src, chains))},
                       "rest_board": cfg["restBoard"], "rest_gpu": cfg["restGpu"],
                       "palette": case_pal, "gpu_palette": cfg["gpuPalette"],
-                      "effect": cfg["effect"], "board_info": board.info,
+                      "effect": cfg["effect"], "board_info": board.info, "alert": alerts,
                       "config_errors": config_errors, "reset_error": board.reset_error,
                       "health": {"fans": "ok" if s["fans"] else "missing",
                                  "stall": ", ".join(stopped) or "ok",
@@ -1783,6 +1798,8 @@ def run(board, gpu_led):
             rgb != led_colour(cfg["caseSource"], target, cfg, case_pal, theme_stops)
             or gpu_rgb != led_colour(cfg["gpuSource"], gpu_target, cfg, gpu_pal, theme_stops)))
         timeout = 1 / FPS if moving else max(0.0, min(sense_at, status_at) - time.monotonic())
+        if alerts:   # wake for the flash's next half second
+            timeout = min(timeout, 0.5 - now % 0.5)
         watch = [0] + ([fd] if (fd := dpms.fileno()) is not None else [])
         ready = select.select(watch, [], [], timeout)[0]
         if dpms.fileno() in ready:
@@ -1862,6 +1879,8 @@ def run(board, gpu_led):
                             preview = (led, led_colour(cfg[src_key], lv, cfg, pal, theme_stops))
                             preview_until = time.monotonic() + PREVIEW_TTL
                             break
+                elif cmd == "alert_test":   # for checking by eye: 5 s of the flash and its notifications
+                    alert_test_until, status_at = time.monotonic() + 5, 0.0
                 elif cmd == "sweep":
                     parsed = _parse_stops(msg.get("stops"))
                     sp = msg.get("space", "oklch")

@@ -178,6 +178,17 @@ class Config(unittest.TestCase):
         fans[0]["profile"] = "Cooler (Silent)"
         self.assertEqual(list(engine.only_changed({"curves": engine.split_curves(fans)[1]}, sent)), ["curves"])
 
+    def test_a_stalled_fan_or_heat_raises_an_alert_that_flashes_red(self):
+        fans = [{"label": "CPU Fan", "rpm": 0, "duty": 60}, {"label": "System Fan #2", "rpm": 700, "duty": 40}]
+        stall, hot = {}, {}
+        for _ in range(engine.STALL_TICKS):
+            alerts = engine.alerts_now(engine.overheated({"cpu": 70.0, "gpu": 111.0}, hot, 110.0),
+                                       engine.stalled(fans, stall, engine.STALL_DUTY))
+        self.assertEqual(alerts, ["gpu", "fan:CPU Fan"])
+        self.assertEqual(engine.alerts_now([], [], testing=True), ["test"])
+        self.assertEqual([engine.alert_colour(t) for t in (100.0, 100.49, 100.5, 100.99)],
+                         [(255, 0, 0), (255, 0, 0), (0, 0, 0), (0, 0, 0)])
+
     def test_too_hot_is_the_cpu_for_ten_seconds_or_the_gpu_at_its_limit(self):
         ticks = {}
         for _ in range(engine.CRIT_TICKS - 1):
