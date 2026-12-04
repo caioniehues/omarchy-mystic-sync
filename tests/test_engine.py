@@ -531,7 +531,7 @@ class Roles(unittest.TestCase):
     def test_role_settings_read_the_function_and_smoothing(self):
         roles = engine.role_settings(self.cfg, "Test CPU")
         self.assertEqual(roles["cpu"]["function"], {"response_delay": 1, "deviance": 1.0, "only_downward": True,
-                                                    "duty_maximum": 100, "step_size_max_decreasing": 0,
+                                                    "duty_maximum": 100, "step_size_min_decreasing": 0, "step_size_max_decreasing": 0,
                                                     "bypass_min_at_extremes": False})
         self.assertEqual((roles["cpu"]["smoothing"], roles["exhaust"]["offset"], roles["intake"]["offset"]), (0, -15, None))
         self.assertEqual(roles["exhaust"]["range"], [25.0, 85.0])
@@ -651,10 +651,11 @@ class FakeCoolerControl(http.server.BaseHTTPRequestHandler):
             mode = next((m for m in cc.modes if m["uid"] == self.path.split("/")[2]), None)
             if mode and self.command == "POST" and self.path.startswith("/modes-active/"):
                 cc.assigned.update(mode["settings"])
-                cc.active = mode["uid"]
+                cc.active = mode["uid"]   # after the headers it set
                 return self.reply(200, None)
             if mode and self.command == "PUT" and self.path.endswith("/settings"):
                 mode["settings"] = dict(cc.assigned)
+                cc.active = mode["uid"]   # and makes it the active Mode again
                 return self.reply(200, None)
             if mode and self.command == "DELETE":
                 cc.modes.remove(mode)
@@ -678,6 +679,7 @@ class FakeCoolerControl(http.server.BaseHTTPRequestHandler):
         if self.command == "PUT" and self.path.startswith(board + "/"):
             fan, what = self.path[len(board) + 1:].split("/")
             cc.assigned[fan] = body["profile_uid"] if what == "profile" else f"manual {body['speed_fixed']}"
+            cc.active = None   # coolercontrold clears the active Mode when a header changes
             return self.reply(200, None)
         self.reply(404, {"error": "no route"})
 
@@ -901,6 +903,7 @@ class CoolerControlRoles(unittest.TestCase):
         self.run_jobs()
         self.assertEqual(self.cc.modes[0]["settings"]["fan3"], self.cc.assigned["fan3"])
         self.assertNotEqual(self.cc.assigned["fan3"], "intake")
+        self.assertEqual(self.cc.active, self.cc.modes[0]["uid"])
 
 
 class Outputs(unittest.TestCase):

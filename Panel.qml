@@ -76,7 +76,8 @@ Panel {
   readonly property var palettes: service ? service.palettes : ({})
   readonly property var paletteNames: Object.keys(palettes)
   readonly property var builtinPalettes: ["hue", "omarchy", "thermal", "ice-fire", "traffic", "violet"]
-  readonly property var sourceList: ["fans", "gpu-curve", "cpu-temp", "gpu-temp", "cpu-load", "gpu-load", "hottest", "busiest", "off"]
+  readonly property var sourceList: ["fans", "cpu-fans", "exhaust-fans", "max-fans", "gpu-curve", "cpu-temp", "gpu-temp",
+    "cpu-load", "gpu-load", "hottest", "busiest", "off"]
   readonly property var headerList: ["JRAINBOW1", "JRAINBOW2", "JRGB1", "JRGB2"]
   readonly property var boardRests: ["rainbow-wave", "color-shift", "breathing", "static"]
   readonly property var gpuRests: ["rainbow", "runway", "color-cycle", "off"]
@@ -158,6 +159,7 @@ Panel {
     const d = draftOf(fan), graphs = d.graphs.slice()
     graphs[graph] = Curve.movePoint(graphs[graph], point, temp, duty)
     setDraft(channel, { graphs: graphs, offset: d.offset })
+    previewDraft(channel)
   }
   function stepCursor(dt, dd, big) {
     const fan = cursor ? fanByChannel(cursor.channel) : null
@@ -165,10 +167,12 @@ Panel {
     const d = draftOf(fan), graphs = d.graphs.slice()
     graphs[cursor.graph] = Curve.stepPoint(graphs[cursor.graph], cursor.point, dt, dd, big)
     setDraft(fan.channel, { graphs: graphs, offset: d.offset })
+    previewDraft(fan.channel)
   }
   function stepOffset(fan, delta) {
     const d = draftOf(fan)
     setDraft(fan.channel, { graphs: d.graphs, offset: [[d.offset[0][0], Curve.clampOffset(d.offset[0][1] + delta)]] })
+    previewDraft(fan.channel)
   }
   // Left/Right walk every point of every editable card, in reading order.
   function moveCursor(step) {
@@ -191,6 +195,121 @@ Panel {
     if (top < bar.position) bar.position = top
     else if (bottom > bar.position + bar.size) bar.position = Math.min(1 - bar.size, bottom - bar.size)
   }
+
+  // The LEDs show what a drafted curve would light at the current temperatures (the engine's cc_preview).
+  function previewDraft(channel) {
+    const fan = fanByChannel(channel)
+    if (!fan) return
+    const d = draftOf(fan)
+    service.ccSend({ cmd: "cc_preview", fan: channel, graphs: d.graphs, offset: d.offset })
+  }
+
+  // ---- Setup's FANS: CoolerControl presets as Modes, and each role's tuning ----
+  readonly property var presetNames: ["Silent", "Balanced", "Performance"]
+  readonly property var roleNames: ["cpu", "intake", "exhaust"]
+  readonly property var roles: service && service.roles ? service.roles : ({})
+  // The presets a Thermal RGB Mode is named for ("Thermal RGB · CPU Silent · Case Balanced"), or none.
+  // Without one, the preset the role's profile was generated for ("CPU Cooler (Performance)").
+  readonly property var activePresets: {
+    const m = /^Thermal RGB \u00b7 CPU (\w+) \u00b7 Case (\w+)$/.exec(cc.mode || "")
+    if (m) return { cpu: m[1], case: m[2] }
+    const tail = /\((Silent|Balanced|Performance)\)$/
+    const c = roles.cpu ? tail.exec(roles.cpu.profile) : null, k = roles.intake ? tail.exec(roles.intake.profile) : null
+    return { cpu: c ? c[1] : "", case: k ? k[1] : "" }
+  }
+  property string tuneRole: "cpu"
+  // Tuning not applied yet, for tuneRole: { fields: {...}, smoothing: seconds or undefined, pressure: points or undefined }.
+  property var tuneDraft: ({ fields: {}, smoothing: undefined, pressure: undefined })
+  property int holdDuty: 60
+  readonly property var roleNow: roles[tuneRole] || null
+  function tuneValue(key) {
+    if (tuneDraft.fields[key] !== undefined) return tuneDraft.fields[key]
+    return roleNow ? roleNow.function[key] : null
+  }
+  readonly property int smoothingNow: tuneDraft.smoothing !== undefined ? tuneDraft.smoothing : roleNow ? roleNow.smoothing : 0
+  // Positive pressure is how far the exhaust runs below the intake curve.
+  readonly property int pressureNow: tuneDraft.pressure !== undefined ? tuneDraft.pressure
+    : roles.exhaust && roles.exhaust.offset !== null ? -roles.exhaust.offset : 0
+  readonly property bool tuneEdited: Object.keys(tuneDraft.fields).length > 0 || tuneDraft.smoothing !== undefined
+    || tuneDraft.pressure !== undefined
+  onTuneRoleChanged: tuneDraft = ({ fields: {}, smoothing: undefined, pressure: undefined })
+  function setTune(key, value) {
+    const fields = Object.assign({}, tuneDraft.fields)
+    if (roleNow && roleNow.function[key] === value) delete fields[key]
+    else fields[key] = value
+    tuneDraft = { fields: fields, smoothing: tuneDraft.smoothing, pressure: tuneDraft.pressure }
+  }
+  function stepTune(key, dir, big, step, lo, hi) {
+    const v = Number(tuneValue(key) || 0) + dir * (big ? step * 5 : step)
+    setTune(key, Math.round(Math.max(lo, Math.min(hi, v)) * 10) / 10)
+  }
+  // Max step down 0 is "same as up": CoolerControl mirrors the up steps while step_size_min_decreasing is 0.
+  function stepDown(dir, big) {
+    const v = Math.max(0, Math.min(100, Number(tuneValue("step_size_max_decreasing") || 0) + dir * (big ? 25 : 5)))
+    setTune("step_size_max_decreasing", v)
+    setTune("step_size_min_decreasing", v === 0 ? 0 : Math.min(v, 2))
+  }
+  readonly property var smoothingSteps: [0, 2, 4, 8, 15, 30, 60]
+  function stepSmoothing(dir) {
+    let i = smoothingSteps.indexOf(smoothingNow)
+    if (i < 0) i = 0
+    const v = smoothingSteps[Math.max(0, Math.min(smoothingSteps.length - 1, i + dir))]
+    const now = roleNow ? roleNow.smoothing : 0
+    tuneDraft = { fields: tuneDraft.fields, smoothing: v === now ? undefined : v, pressure: tuneDraft.pressure }
+  }
+  function stepPressure(dir, big) {
+    const v = Math.max(-50, Math.min(50, pressureNow + dir * (big ? 5 : 1)))
+    const now = roles.exhaust && roles.exhaust.offset !== null ? -roles.exhaust.offset : 0
+    tuneDraft = { fields: tuneDraft.fields, smoothing: tuneDraft.smoothing, pressure: v === now ? undefined : v }
+    const fan = fanByChannel("fan4")
+    if (fan) service.ccSend({ cmd: "cc_preview", fan: "fan4", graphs: livePoints(fan), offset: [[50, -v]] })
+  }
+  function askTune() {
+    const parts = []
+    for (const k in tuneDraft.fields)
+      if (k !== "step_size_min_decreasing") parts.push(strings.t("tune." + k) + " " + tuneLabel(k, tuneDraft.fields[k]))
+    if (tuneDraft.smoothing !== undefined) parts.push(strings.t("tune.smoothing") + " " + smoothingLabel(tuneDraft.smoothing))
+    if (tuneDraft.pressure !== undefined) parts.push(strings.t("tune.pressure") + " " + pressureLabel(tuneDraft.pressure))
+    confirmKind = "tune"
+    confirmMessage = strings.t("confirm.tune").arg(strings.t("role." + tuneRole)).arg(parts.join(", "))
+    confirmOpen = true
+  }
+  function askPreset(cpu, kase) {
+    confirmKind = "preset"
+    pendingPreset = { cpu: cpu, case: kase }
+    confirmMessage = strings.t("confirm.preset").arg(cpu).arg(kase)
+    confirmOpen = true
+  }
+  property var pendingPreset: null
+  function tuneLabel(key, v) {
+    if (v === null || v === undefined) return "--"
+    if (typeof v === "boolean") return strings.t(v ? "tune.on" : "tune.off")
+    if (key === "response_delay") return strings.t("tune.seconds").arg(Commons.I18n.formatNumber(v))
+    if (key === "deviance") return strings.t("tune.degrees").arg(Commons.I18n.formatNumber(v))
+    if (key === "step_size_max_decreasing" && v === 0) return strings.t("tune.same_as_up")
+    return strings.t("popup.percent").arg(Commons.I18n.formatNumber(v))
+  }
+  function smoothingLabel(v) { return v === 0 ? strings.t("tune.off") : strings.t("tune.seconds").arg(Commons.I18n.formatNumber(v)) }
+  function pressureLabel(v) {
+    return strings.t(v > 0 ? "tune.positive" : v < 0 ? "tune.negative" : "tune.neutral").arg(Commons.I18n.formatNumber(Math.abs(v)))
+  }
+
+  // Palette per preset: each Thermal RGB Mode remembers the case palette last used under it.
+  readonly property string modeName: cc.mode || ""
+  readonly property string casePaletteNow: service ? service.casePalette : ""
+  function rememberPalette() {
+    if (!settings.presetPalette || modeName === "" || casePaletteNow === "") return
+    const map = Object.assign({}, settings.presetPalettes || {})
+    if (map[modeName] === casePaletteNow) return
+    map[modeName] = casePaletteNow
+    saveSettings({ presetPalettes: map })
+  }
+  onModeNameChanged: {
+    const stored = settings.presetPalette && settings.presetPalettes ? settings.presetPalettes[modeName] : undefined
+    if (stored !== undefined && stored !== casePaletteNow) saveSettings({ palette: stored })
+    else rememberPalette()
+  }
+  onCasePaletteNowChanged: rememberPalette()
 
   // Apply asks the engine what it would write, then asks you; restore asks you first too.
   property bool confirmOpen: false
@@ -224,6 +343,16 @@ Panel {
     } else if (confirmKind === "restore") {
       service.ccSend({ cmd: "cc_restore" })
       drafts = ({})
+      tuneDraft = ({ fields: {}, smoothing: undefined, pressure: undefined })
+    } else if (confirmKind === "preset" && pendingPreset) {
+      service.ccSend({ cmd: "cc_preset", cpu: pendingPreset.cpu, case: pendingPreset.case })
+    } else if (confirmKind === "tune") {
+      const fields = tuneDraft.fields
+      if (Object.keys(fields).length > 0 || tuneDraft.smoothing !== undefined)
+        service.ccSend({ cmd: "cc_tune", role: tuneRole, fields: fields,
+                         smoothing: tuneDraft.smoothing === undefined ? null : tuneDraft.smoothing })
+      if (tuneDraft.pressure !== undefined) service.ccSend({ cmd: "cc_pressure", pressure: tuneDraft.pressure })
+      tuneDraft = ({ fields: {}, smoothing: undefined, pressure: undefined })
     }
     closeConfirm()
   }
@@ -334,9 +463,14 @@ Panel {
   // degrees or load across its range, fan duty from the curve's floor, and % of range for hottest/busiest/off.
   readonly property string cSource: service ? (cLed === "gpu" ? service.gpuSource : service.caseSource) : ""
   readonly property var cRange: service && service.ranges[cSource] !== undefined ? service.ranges[cSource] : null
+  // A fan role's source spans that role's curve (cpu-fans, exhaust-fans); fans and gpu-curve span the intake's floor.
+  readonly property var cRoleRange: {
+    const role = { "cpu-fans": "cpu", "exhaust-fans": "exhaust" }[cSource]
+    return role && service && service.roles[role] ? service.roles[role].range : null
+  }
   readonly property string cUnit: cRange ? (cSource.indexOf("temp") >= 0 ? "temp" : "load")
-    : (cSource === "fans" || cSource === "gpu-curve") ? "duty" : "range"
-  readonly property var cSpan: cRange ? cRange : (cUnit === "duty" ? [service.floor, 100] : [0, 100])
+    : (cSource === "fans" || cSource === "gpu-curve" || cRoleRange) ? "duty" : "range"
+  readonly property var cSpan: cRange ? cRange : cRoleRange ? cRoleRange : (cUnit === "duty" ? [service.floor, 100] : [0, 100])
   // The lowest and highest reading the engine has seen for this source since it started.
   readonly property var cSeen: cRange && service.seen[cSource] !== undefined ? service.seen[cSource] : null
   function valueLabel(v) {
@@ -531,6 +665,92 @@ Panel {
         font.bold: true
         text: sectionHeader.value
       }
+    }
+  }
+
+  // A setting stepped with − and + (right-click: a bigger step), its value between them.
+  component StepRow: Item {
+    id: stepRow
+    property string label
+    property string value
+    property bool active: true
+    signal stepped(int dir, bool big)
+    width: parent.width
+    height: Math.max(stepLabel.implicitHeight, stepButtons.implicitHeight)
+    Text {
+      id: stepLabel
+      anchors.left: parent.left
+      anchors.verticalCenter: parent.verticalCenter
+      width: parent.width - stepButtons.width - Style.space(6)
+      elide: Text.ElideRight
+      textFormat: Text.PlainText
+      color: root.popupText
+      font.family: Style.font.family
+      font.pixelSize: Style.font.bodySmall
+      text: stepRow.label
+    }
+    Row {
+      id: stepButtons
+      anchors.right: parent.right
+      spacing: Style.space(4)
+      Button {
+        text: "−"
+        bordered: true
+        foreground: root.popupText
+        enabled: stepRow.active
+        onClicked: stepRow.stepped(-1, false)
+        onRightClicked: stepRow.stepped(-1, true)
+      }
+      Text {
+        anchors.verticalCenter: parent.verticalCenter
+        width: Style.space(84)
+        horizontalAlignment: Text.AlignHCenter
+        elide: Text.ElideRight
+        textFormat: Text.PlainText
+        color: root.popupText
+        font.family: Style.font.family
+        font.pixelSize: Style.font.bodySmall
+        font.bold: true
+        text: stepRow.value
+      }
+      Button {
+        text: "+"
+        bordered: true
+        foreground: root.popupText
+        enabled: stepRow.active
+        onClicked: stepRow.stepped(1, false)
+        onRightClicked: stepRow.stepped(1, true)
+      }
+    }
+  }
+
+  component ToggleRow: Item {
+    id: toggleRow
+    property string label
+    property bool checked
+    property bool active: true
+    signal flipped(bool to)
+    width: parent.width
+    height: Math.max(toggleLabel.implicitHeight, toggleSwitch.implicitHeight)
+    Text {
+      id: toggleLabel
+      anchors.left: parent.left
+      anchors.verticalCenter: parent.verticalCenter
+      width: parent.width - toggleSwitch.width - Style.space(6)
+      elide: Text.ElideRight
+      textFormat: Text.PlainText
+      color: root.popupText
+      font.family: Style.font.family
+      font.pixelSize: Style.font.bodySmall
+      text: toggleRow.label
+    }
+    ToggleSwitch {
+      id: toggleSwitch
+      anchors.right: parent.right
+      anchors.verticalCenter: parent.verticalCenter
+      enabled: toggleRow.active
+      checked: toggleRow.checked
+      onToggled: toggleRow.flipped(!checked)
     }
   }
 
@@ -973,7 +1193,7 @@ Panel {
       const s = root.service ? root.service.status : {}
       return JSON.stringify({ enabled: s.enabled, cpu: s.cpu, gpu: s.gpu, cpu_load: s.cpu_load, gpu_load: s.gpu_load,
                               case: s.case, gpu_led: s.gpu_led, lights_off: s.lights_off, health: s.health,
-                              fans: s.fans, gpu_fan: s.gpu_fan, cc: s.cc })
+                              fans: s.fans, gpu_fan: s.gpu_fan, cc: s.cc, roles: s.roles })
     }
   }
 
@@ -2258,6 +2478,177 @@ Panel {
               }
             }
 
+            PanelSeparator { foreground: root.popupText; visible: root.cc.auth === "ok" }
+
+            Column {                   // FANS: CoolerControl's presets, then one role's tuning
+              visible: root.cc.auth === "ok"
+              width: parent.width
+              spacing: Style.space(8)
+
+              SectionHeader {
+                icon: "󰈐"
+                text: strings.t("fans.presets")
+                value: root.modeName === "" ? strings.t("fans.no_mode") : root.modeName.replace("Thermal RGB · ", "")
+              }
+              Text {
+                textFormat: Text.PlainText
+                color: Qt.darker(root.popupText, 1.4)
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                text: strings.t("role.cpu")
+              }
+              ChoiceGrid {
+                columns: 3
+                values: root.presetNames
+                labelPrefix: "preset."
+                current: root.activePresets.cpu
+                onPicked: function(v) { if (root.canEdit) root.askPreset(v, root.activePresets.case || v) }
+              }
+              Text {
+                textFormat: Text.PlainText
+                color: Qt.darker(root.popupText, 1.4)
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                text: strings.t("fans.case")
+              }
+              ChoiceGrid {
+                columns: 3
+                values: root.presetNames
+                labelPrefix: "preset."
+                current: root.activePresets.case
+                onPicked: function(v) { if (root.canEdit) root.askPreset(root.activePresets.cpu || v, v) }
+              }
+              ToggleRow {
+                label: strings.t("fans.palette_per_preset")
+                checked: Boolean(root.settings.presetPalette)
+                onFlipped: function(to) { root.saveSettings({ presetPalette: to }) }
+              }
+
+              PanelSeparator { foreground: root.popupText }
+
+              SectionHeader {
+                icon: "󰒓"
+                text: strings.t("fans.tuning")
+                value: root.roleNow ? root.roleNow.profile : ""
+              }
+              ChoiceGrid {
+                columns: 3
+                values: root.roleNames
+                labelPrefix: "role."
+                current: root.tuneRole
+                onPicked: function(v) { root.tuneRole = v }
+              }
+              StepRow {
+                label: strings.t("tune.response_delay")
+                value: root.tuneLabel("response_delay", root.tuneValue("response_delay"))
+                active: root.canEdit
+                onStepped: function(dir, big) { root.stepTune("response_delay", dir, big, 1, 0, 60) }
+              }
+              StepRow {
+                label: strings.t("tune.deviance")
+                value: root.tuneLabel("deviance", root.tuneValue("deviance"))
+                active: root.canEdit
+                onStepped: function(dir, big) { root.stepTune("deviance", dir, big, 0.5, 0, 10) }
+              }
+              ToggleRow {
+                label: strings.t("tune.only_downward")
+                checked: root.tuneValue("only_downward") === true
+                active: root.canEdit
+                onFlipped: function(to) { root.setTune("only_downward", to) }
+              }
+              StepRow {
+                label: strings.t("tune.duty_maximum")
+                value: root.tuneLabel("duty_maximum", root.tuneValue("duty_maximum"))
+                active: root.canEdit
+                onStepped: function(dir, big) { root.stepTune("duty_maximum", dir, big, 5, 5, 100) }
+              }
+              StepRow {
+                label: strings.t("tune.step_size_max_decreasing")
+                value: root.tuneLabel("step_size_max_decreasing", root.tuneValue("step_size_max_decreasing"))
+                active: root.canEdit
+                onStepped: function(dir, big) { root.stepDown(dir, big) }
+              }
+              ToggleRow {
+                label: strings.t("tune.bypass_min_at_extremes")
+                checked: root.tuneValue("bypass_min_at_extremes") === true
+                active: root.canEdit
+                onFlipped: function(to) { root.setTune("bypass_min_at_extremes", to) }
+              }
+              StepRow {
+                label: strings.t("tune.smoothing")
+                value: root.smoothingLabel(root.smoothingNow)
+                active: root.canEdit
+                onStepped: function(dir, big) { root.stepSmoothing(dir) }
+              }
+              StepRow {
+                visible: root.tuneRole === "exhaust"
+                label: strings.t("tune.pressure")
+                value: root.pressureLabel(root.pressureNow)
+                active: root.canEdit
+                onStepped: function(dir, big) { root.stepPressure(dir, big) }
+              }
+              Text {
+                width: parent.width
+                wrapMode: Text.WordWrap
+                textFormat: Text.PlainText
+                color: Qt.darker(root.popupText, 1.4)
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                text: strings.t("fans.tuning_note." + root.tuneRole)
+              }
+              Row {
+                visible: root.tuneEdited
+                spacing: Style.space(6)
+                Button {
+                  text: strings.t("cards.apply")
+                  iconText: "󰄬"
+                  bordered: true
+                  foreground: root.popupText
+                  enabled: root.canEdit
+                  onClicked: root.askTune()
+                }
+                Button {
+                  text: strings.t("cards.discard")
+                  iconText: "󰑐"
+                  foreground: root.popupText
+                  onClicked: root.tuneDraft = ({ fields: {}, smoothing: undefined, pressure: undefined })
+                }
+              }
+
+              PanelSeparator { foreground: root.popupText }
+
+              SectionHeader {
+                icon: "󰏤"
+                text: strings.t("fans.hold")
+                value: root.cc.hold && root.cc.hold[root.tuneRole] !== undefined
+                  ? strings.t("fans.held_at").arg(Commons.I18n.formatNumber(root.cc.hold[root.tuneRole])) : ""
+              }
+              StepRow {
+                label: strings.t("fans.hold_at").arg(strings.t("role." + root.tuneRole))
+                value: strings.t("popup.percent").arg(Commons.I18n.formatNumber(root.holdDuty))
+                onStepped: function(dir, big) { root.holdDuty = Math.max(20, Math.min(100, root.holdDuty + dir * (big ? 20 : 5))) }
+              }
+              Row {
+                spacing: Style.space(6)
+                Button {
+                  text: strings.t("fans.hold_button")
+                  iconText: "󰏤"
+                  bordered: true
+                  foreground: root.popupText
+                  enabled: root.canEdit
+                  onClicked: root.service.ccSend({ cmd: "cc_hold", role: root.tuneRole, duty: root.holdDuty })
+                }
+                Button {
+                  visible: root.cc.hold && root.cc.hold[root.tuneRole] !== undefined
+                  text: strings.t("fans.release")
+                  iconText: "󰐊"
+                  foreground: root.popupText
+                  enabled: !root.cc.busy
+                  onClicked: root.service.ccSend({ cmd: "cc_release", role: root.tuneRole })
+                }
+              }
+            }
+
             PanelSeparator { foreground: root.popupText }
 
             SectionHeader {
@@ -2342,7 +2733,7 @@ Panel {
         z: 20
         opened: root.confirmOpen
         message: root.confirmMessage
-        confirmText: strings.t(root.confirmKind === "restore" ? "cc.restore" : "cards.apply")
+        confirmText: strings.t(root.confirmKind === "restore" ? "cc.restore" : root.confirmKind === "preset" ? "fans.switch" : "cards.apply")
         background: Commons.Color.popups.background
         foreground: root.popupText
         fontFamily: Style.font.family

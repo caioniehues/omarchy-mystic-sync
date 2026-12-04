@@ -6,6 +6,9 @@ lighting health in the bar. It talks to the hardware directly (USB HID and
 I²C) from one stdlib-only Python script; no OpenRGB server.
 
 - Each LED follows a source: `fans` (the intake fans' duty from CoolerControl),
+  `cpu-fans` and `exhaust-fans` (that role's duty across its own curve's range, so
+  the colour spans it after any edit, preset or pressure change), `max-fans` (the
+  busiest of the three roles),
   `gpu-curve` (the GPU fan curve's duty at the junction temperature),
   `cpu-temp`, `gpu-temp`, `cpu-load`, `gpu-load`, `hottest` / `busiest`
   (whichever of CPU and GPU is further into its range) or `off` (that LED dark).
@@ -43,6 +46,18 @@ I²C) from one stdlib-only Python script; no OpenRGB server.
   profile and fan assignment to `~/.local/state/caio.thermal-rgb/cc-snapshot.json`, and
   Restore (`r`) puts them back exactly and deletes the copies. Identify (`i`) runs one
   fan flat out for 4 s, then gives it back its curve, also after an engine restart.
+  While a curve is dragged, the LEDs that follow its role preview the colour it would
+  light at the current temperatures.
+- Setup → FAN PRESETS switches CoolerControl's own Silent / Balanced / Performance
+  profiles for the CPU cooler and the case fans (CoolerControl keeps intake and exhaust
+  on one preset), generated once and kept as a Mode named `Thermal RGB · CPU … · Case …`;
+  "Palette per preset" makes each Mode remember the case palette. FAN TUNING sets one
+  role's response delay, hysteresis (and whether only when slowing), max step up and
+  down, always reaching 0/100 %, and temperature smoothing (an `Auto EMA` custom
+  sensor); for exhaust also the pressure (how far it runs below intake). A setting other
+  fans share is copied for the role. HOLD A SPEED pins a role at 20–100 % until
+  Release, kept across engine restarts. Restore undoes all of it: profiles, functions,
+  sensors, assignments and Modes.
 - The keyboard panel (`omarchy-shell caio.thermal-rgb toggle`) opens on a header
   with the live CPU/GPU temperatures and loads and the pause switch, over three tabs
   (`Overview` / `Compose` / `Setup`): a 60 s CPU/GPU thermal sparkline,

@@ -48,7 +48,8 @@ ROLE_LABELS = {"cpu": "CPU cooler", "intake": "Intake", "exhaust": "Exhaust"}   
 PRESETS = ("Silent", "Balanced", "Performance")
 # The Function fields a role's tuning sets: (type, lowest, highest); bool fields have no range.
 TUNE_FIELDS = {"response_delay": (int, 0, 60), "deviance": (float, 0, 10), "only_downward": (bool,),
-               "duty_maximum": (int, 1, 100), "step_size_max_decreasing": (int, 0, 100),
+               "duty_maximum": (int, 1, 100), "step_size_min_decreasing": (int, 0, 100),
+               "step_size_max_decreasing": (int, 0, 100),   # both 0: down steps mirror up (CoolerControl's rule)
                "bypass_min_at_extremes": (bool,)}
 STANDARD_FIELDS = ("response_delay", "deviance", "only_downward")
 TAU_RISE = 0.07  # seconds for the colour to cover 63 % of a rise: heat shows at once (mystic-sync's 0.5 a tick at 20 Hz)
@@ -655,6 +656,8 @@ class CoolerControl:
         if not ops:
             return
         fresh = self.snapshot(now)
+        # Read before writing: coolercontrold clears the active Mode as soon as a header changes.
+        active = self.request("GET", "/modes-active").get("current_mode_uid") if into_mode else None
         routes = {"post_sensor": ("POST", "/custom-sensors", "sensors", "id"),
                   "post_function": ("POST", "/functions", "functions", "uid"), "put_function": ("PUT", "/functions", None, None),
                   "post": ("POST", "/profiles", "profiles", "uid"), "put": ("PUT", "/profiles", None, None)}
@@ -671,21 +674,16 @@ class CoolerControl:
                 raise
             if kind:
                 self.created(kind, op[1][key])
-        if into_mode:
-            self.save_mode()
+        with open(self.snapshot_path) as f:
+            ours = json.load(f)["created"]["modes"]
+        if active in ours:   # saving the headers into it makes it the active Mode again
+            self.request("PUT", f"/modes/{active}/settings")
 
     def created(self, kind, uid):
         with open(self.snapshot_path) as f:
             snap = json.load(f)
         snap["created"][kind].append(uid)
         self.save(self.snapshot_path, snap)
-
-    def save_mode(self):
-        active = self.request("GET", "/modes-active").get("current_mode_uid")
-        with open(self.snapshot_path) as f:
-            ours = json.load(f)["created"]["modes"]
-        if active in ours:
-            self.request("PUT", f"/modes/{active}/settings")
 
     def _apply(self, fan, graphs, offset, label):
         now = self.everything()
@@ -788,8 +786,6 @@ class CoolerControl:
             snap = json.load(f)
         now = self.everything()
         modes = {m["uid"] for m in self.request("GET", "/modes")["modes"]}
-        if snap["mode"] in modes:
-            self.request("POST", f"/modes-active/{snap['mode']}")
         for kind, path in (("sensors", "/custom-sensors"), ("functions", "/functions"), ("profiles", "/profiles")):
             key = "id" if kind == "sensors" else "uid"
             for item in snap[kind]:
@@ -801,6 +797,8 @@ class CoolerControl:
         for uid in snap["created"]["modes"]:
             if uid in modes:
                 self.request("DELETE", f"/modes/{uid}")
+        if snap["mode"] in modes:   # last: setting a header clears the active Mode
+            self.request("POST", f"/modes-active/{snap['mode']}")
         # A copied Mix before the copied parts it holds, profiles before the functions and sensors they use.
         for kind, path in (("profiles", "/profiles"), ("functions", "/functions"), ("sensors", "/custom-sensors")):
             for uid in reversed(snap["created"][kind]):

@@ -25,6 +25,8 @@ Item {
   // CoolerControl through the engine: auth, busy, error, identify, snapshot; and the plan for the last cc_plan.
   readonly property var cc: status.cc ? status.cc : null
   readonly property var ccPlan: status.cc_plan ? status.cc_plan : null
+  // Each fan role's CoolerControl tuning, offset and curve range (engine.py role_settings).
+  readonly property var roles: status.roles ? status.roles : ({})
   function ccSend(msg) { if (engine.running) engine.write(JSON.stringify(msg) + "\n") }
   // Each fan's rpm over the last minute, by label, for the wide view's cards.
   property var rpmHistory: ({})
