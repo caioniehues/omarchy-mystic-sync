@@ -65,6 +65,7 @@ GPU_RESTS = {"rainbow": ((0x15, 100), (0x10, 0)), "runway": ((0x11, 30), (0x12, 
              "color-cycle": ((0x13, 2), (0x10, 2)), "off": ((0x10, 7),)}
 SCREENSAVER_COMM = "omarchy-screens"  # /usr/lib/omarchy-screensaver/omarchy-screensaver, cut to 15 characters
 STALL_TICKS = 3  # status seconds at 0 rpm before a driven fan counts as stopped, so a spin-up isn't flagged
+LAG_POINTS, LAG_TICKS = 10, 10  # duty points off target, for this many status seconds: "Auto Fan" unwinds slowly
 MEDIA_CLASSES = ("mpv", "vlc", "celluloid", "totem", "firefox", "chromium", "google-chrome",
                  "brave-browser", "zen", "librewolf", "freetube", "kodi", "jellyfinmediaplayer")
 
@@ -226,6 +227,14 @@ def resolve_chains(config, cpu_model=None):
             return [g for m in p.get("member_profile_uids", []) for g in graphs(m, depth + 1)]
         return []
 
+    def mix(uid, depth=0):   # the mix function under an overlay too: Exhaust offsets Intake, which mixes its parts
+        p = profiles.get(uid, {})
+        if p.get("p_type") == "Mix":
+            return p.get("mix_function_type")
+        if p.get("p_type") == "Overlay" and depth < 4:
+            return next((m for u in p.get("member_profile_uids", []) if (m := mix(u, depth + 1))), None)
+        return None
+
     chains = {}
     for fan, uid in assigned.items():
         p = profiles.get(uid, {})
@@ -233,8 +242,45 @@ def resolve_chains(config, cpu_model=None):
         chains[fan] = {"profile": p.get("name", ""), "uid": uid,
                        "shared_with": [f for f, u in assigned.items() if u == uid and f != fan],
                        "offset": None if offset is None else [(float(d), float(o)) for d, o in offset],
-                       "graphs": graphs(uid)}
+                       "mix": mix(uid), "graphs": graphs(uid)}
     return chains
+
+
+def load_chains(cpu_model, path=COOLERCONTROL_CONFIG):
+    """resolve_chains for CoolerControl's config, or {} when it can't be read (health.curves says so already)."""
+    try:
+        with open(path, "rb") as f:
+            return resolve_chains(tomllib.load(f), cpu_model)
+    except (OSError, tomllib.TOMLDecodeError, KeyError, TypeError, ValueError, AttributeError):
+        return {}
+
+
+def chain_duty(chain, temps):
+    """The duty a chain asks for at temps ({"cpu": °C, "gpu": °C}): each curve at its sensor, mixed, then offset. None
+    when a curve reads a sensor the engine doesn't read, or the parts mix other than by Max (no header does yet)."""
+    duties = [None if temps.get(g["source"]) is None else interp(g["points"], temps[g["source"]]) for g in chain["graphs"]]
+    if not duties or None in duties or (len(duties) > 1 and chain["mix"] != "Max"):
+        return None
+    duty = max(duties)
+    if chain["offset"]:   # (duty, offset) points; one point is a fixed offset
+        duty += interp(chain["offset"], duty)
+    return max(0.0, min(100.0, duty))
+
+
+def fan_status(fans, chains, temps, counts):
+    """The fans with what drives them: profile, target duty, the fans sharing the profile, and lagging once duty and
+    target stay over LAG_POINTS apart for LAG_TICKS calls in a row (counts carries the runs between calls)."""
+    labels = {f"fan{i}": f["label"] for i, f in enumerate(fans, 1)}
+    out = []
+    for i, f in enumerate(fans, 1):
+        chain = chains.get(f"fan{i}")
+        target = chain_duty(chain, temps) if chain else None
+        off = target is not None and f["duty"] is not None and abs(f["duty"] - target) > LAG_POINTS
+        counts[f["label"]] = counts.get(f["label"], 0) + 1 if off else 0
+        out.append(dict(f, profile=chain["profile"] if chain else "", target=None if target is None else round(target),
+                        lagging=counts[f["label"]] >= LAG_TICKS,
+                        shared_with=[labels.get(o, o) for o in chain["shared_with"]] if chain else []))
+    return out
 
 
 def load_curves(path=COOLERCONTROL_CONFIG):
@@ -1030,7 +1076,11 @@ def main():
 def run(board, gpu_led):
     dpms = HyprDpms()
     board.boot_reset(os.path.join(os.environ["XDG_RUNTIME_DIR"], "thermal-rgb-board-reset"))
+    # CoolerControl names the CPU's sensor device by the model name.
+    cpu_model = next((line.split(":", 1)[1].strip() for line in (read(f"{PROC}/cpuinfo") or "").split("\n")
+                      if line.startswith("model name")), None)
     config_mtime, floor, gpu_curve, curves_ok = refresh_curves(object(), DEFAULT_FLOOR, DEFAULT_GPU_CURVE, False)
+    chains, chains_mtime, lag_counts = {}, object(), {}
     cfg, config_errors = parse_config({})
     theme_stops = list(DEFAULT_THEME_STOPS)
     palettes_status = palettes_for_status(cfg, theme_stops)
@@ -1056,6 +1106,8 @@ def run(board, gpu_led):
             saver_on = screensaver_active()
         if now >= status_at:
             config_mtime, floor, gpu_curve, curves_ok = refresh_curves(config_mtime, floor, gpu_curve, curves_ok)
+            if chains_mtime != config_mtime:
+                chains, chains_mtime = load_chains(cpu_model), config_mtime
         if now >= sense_at:
             s, sense_at = sensors(), now + SENSE
             s["cpu_load"], prev_stat = cpu_load(prev_stat, s["cpu_stat"]), s["cpu_stat"]
@@ -1121,7 +1173,8 @@ def run(board, gpu_led):
             stopped = stalled(s["fans"], stall_counts, floor)
             status = {"cpu": s["cpu"], "gpu": s["gpu"], "hot": max(temps) if temps else None,
                       "cpu_load": None if s["cpu_load"] is None else round(s["cpu_load"]), "gpu_load": s["gpu_load"],
-                      "fans": [dict(f, stalled=f["label"] in stopped) for f in s["fans"]],
+                      "fans": [dict(f, stalled=f["label"] in stopped)
+                               for f in fan_status(s["fans"], chains, {"cpu": s["cpu"], "gpu": s["gpu"]}, lag_counts)],
                       "case": hexcolour(rgb), "gpu_led": hexcolour(gpu_rgb),
                       "x": round(x, 3), "gpu_x": round(gx, 3), "enabled": cfg["enabled"],
                       "dark": dark, "screens_off": dpms.dark, "lights_off": cfg["lightsOff"],

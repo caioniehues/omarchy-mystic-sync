@@ -126,11 +126,34 @@ class Config(unittest.TestCase):
         with open(self.write(cc_config([[30.0, 40], [65.0, 100]], [[40.0, 40], [72.0, 100]])), "rb") as f:
             chains = engine.resolve_chains(engine.tomllib.load(f), "Test CPU")
         self.assertEqual(chains["fan1"], {"profile": "Cooler", "uid": "cooler", "shared_with": ["fan2"], "offset": None,
+                                          "mix": None,
                                           "graphs": [{"source": "cpu", "points": [(30.0, 40.0), (65.0, 100.0)]}]})
-        self.assertEqual([g["source"] for g in chains["fan3"]["graphs"]], ["cpu", "gpu"])
+        self.assertEqual(([g["source"] for g in chains["fan3"]["graphs"]], chains["fan4"]["mix"]), (["cpu", "gpu"], "Max"))
         self.assertEqual((chains["fan4"]["offset"], chains["fan4"]["shared_with"], chains["fan4"]["graphs"]),
                          ([(50.0, -15.0)], ["fan5", "fan6"], chains["fan3"]["graphs"]))
         self.assertNotIn("fan7", chains)
+
+    def chains(self):
+        with open(self.write(cc_config([[40.0, 40], [72.0, 100]], [[40.0, 40], [72.0, 100]])), "rb") as f:
+            return engine.resolve_chains(engine.tomllib.load(f), "Test CPU")
+
+    def test_target_is_the_max_of_the_parts_then_the_offset(self):
+        chains = self.chains()
+        duties = [engine.chain_duty(chains[f"fan{i}"], {"cpu": 56.0, "gpu": 40.0}) for i in (1, 3, 4)]
+        self.assertEqual([round(d, 1) for d in duties], [84.6, 70.0, 55.0])
+        self.assertIsNone(engine.chain_duty(chains["fan3"], {"cpu": 56.0, "gpu": None}))  # one part unreadable
+
+    def test_a_fan_lags_only_after_ten_seconds_off_target(self):
+        chains, counts = self.chains(), {}
+        fans = [{"label": f"F{i}", "rpm": 900, "duty": 40} for i in range(1, 7)]
+        for _ in range(9):
+            out = engine.fan_status(fans, chains, {"cpu": 56.0, "gpu": 40.0}, counts)
+        self.assertEqual(out[2], dict(fans[2], profile="Intake", target=70, lagging=False, shared_with=[]))
+        out = engine.fan_status(fans, chains, {"cpu": 56.0, "gpu": 40.0}, counts)
+        self.assertEqual([f["lagging"] for f in out], [True, True, True, True, True, True])
+        self.assertEqual(out[3]["shared_with"], ["F5", "F6"])
+        out = engine.fan_status(fans, chains, {"cpu": 30.0, "gpu": 30.0}, counts)  # on target clears at once
+        self.assertEqual([f["lagging"] for f in out], [False, False, False, True, True, True])  # exhaust asks for 25
 
     def test_bad_or_missing_config_gives_none(self):
         self.assertIsNone(engine.load_curves("/nonexistent/config.toml"))
